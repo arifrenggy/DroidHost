@@ -27,10 +27,13 @@ object SupervisorLog {
                 .format(Date())
             file.appendText("$stamp  $event\n")
             if (file.length() > MAX_BYTES) {
-                val tail = file.readBytes()
-                    .takeLast(KEEP_BYTES)
-                    .toString(Charsets.UTF_8)
-                    .substringAfter('\n', "")
+                val bytes = file.readBytes()
+                val tail = String(
+                    bytes,
+                    maxOf(0, bytes.size - KEEP_BYTES),
+                    minOf(KEEP_BYTES, bytes.size),
+                    Charsets.UTF_8,
+                ).substringAfter('\n', "")
                 file.writeText(tail)
             }
         }
