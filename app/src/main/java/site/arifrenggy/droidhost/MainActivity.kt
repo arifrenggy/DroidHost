@@ -879,7 +879,7 @@ class MainActivity : ComponentActivity() {
         projectsStatus.text = when (type) {
             "WordPress" ->
                 "WordPress project \"$name\" created on port $port. " +
-                    Install PHP and MariaDB from Projects, " +
+                    "Install PHP and MariaDB from Projects, " +
                     "create a database, then follow the README in " +
                     "its project files."
             "Static" ->
@@ -887,7 +887,7 @@ class MainActivity : ComponentActivity() {
                     "Tap Start, then open its address."
             else ->
                 "$type project \"$name\" created on port $port. " +
-                    Install the $type runtime from Projects, " +
+                    "Install the $type runtime from Projects, " +
                     "if needed, then tap Start."
         }
         refreshProjects()
