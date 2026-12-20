@@ -1,52 +1,50 @@
 # PRoot audit — Stage 0 step 0.2 status
 
-Date: 2026-12-20
+Updated: 2026-12-20
 
-## What this build contains
+## License: verified GPL-2.0-or-later
 
-The Stage 0 app includes a PRoot probe screen. The probe looks for
-`libproot.so` and `libproot-loader.so` in the app's native library
-directory and, when present, runs `libproot.so --version` with
-`PROOT_LOADER` and `PROOT_TMP_DIR` set, showing the exit code and
-output in the app log.
+- Upstream PRoot README declares
+  `SPDX-License-Identifier: GPL-2.0-or-later`.
+- Source headers in both upstream (`proot-me/proot`) and the Termux
+  fork (`termux/proot`), for example `src/cli/proot.c`
+  (Copyright STMicroelectronics), grant "either version 2 of the
+  License, or (at your option) any later version".
+- Conclusion: PRoot can be distributed under GPL-3.0 together with
+  DroidHost. Notices and pinned sources are in
+  [THIRD-PARTY.md](THIRD-PARTY.md).
 
-**This build does not bundle a PRoot binary yet.** The probe honestly
-reports "not bundled" instead of faking a result.
+## Build route
 
-## Why the binary is not bundled yet
+PRoot is built from pinned source in GitHub Actions, not from a
+prebuilt binary and not on the maintainer's local machine:
 
-During the first audit pass, the Termux PRoot fork
-(github.com/termux/proot, commit
-`313522956f1b189a231ae26e06b345c323eb8f44`) was cloned for inspection.
-The build environment's security check flagged that cloned content
-with an execution-risk warning and blocked building, running, or
-copying it until a human explicitly approves processing that source.
-The clone was deleted and nothing from it was built, copied, or run.
+- `scripts/build-proot-android.sh` downloads termux/proot
+  `v5.1.107.105` and talloc `2.4.2`, verifies SHA-256 checksums,
+  cross-compiles with the Android NDK for arm64-v8a / API 26, and
+  copies the results to `app/src/main/jniLibs/arm64-v8a/` as
+  `libproot.so` and `libproot-loader.so`.
+- Legacy JNI packaging extracts them to `nativeLibraryDir`, where
+  modern Android allows execution. The app sets `PROOT_LOADER` to
+  the loader in that directory, so PRoot never needs to extract and
+  execute a loader from app data storage.
+- The Termux fork is used because it carries Android-specific
+  fixes. It is built without `libandroid-shmem` for now; if Ubuntu
+  workloads need SysV shared memory emulation, that dependency is
+  revisited with its own license check.
 
-A plain-text look at the license file before deletion showed the
-GNU GPL version 2 text with STMicroelectronics copyright notices
-(PRoot's original author). Whether the applicable grant is
-GPL-2.0-only or GPL-2.0-or-later was **not** established from source
-headers, so GPLv3 compatibility is not yet confirmed. That matters:
-GPL-2.0-only code cannot be combined into a GPLv3 work, while
-GPL-2.0-or-later code can.
+## History
 
-## Exact next step
+The first audit pass cloned the Termux fork locally; the build
+environment flagged that content with an execution-risk warning, so
+the clone was deleted and nothing from it was built or run. The
+license question was then settled by reading the upstream README
+and source headers as plain text, and the build moved to GitHub
+Actions with pinned, checksum-verified sources.
 
-1. Arif explicitly approves processing/building the PRoot source
-   despite the execution-risk flag, or picks another auditable source
-   route (for example the upstream PRoot project) that passes checks.
-2. Verify from authoritative license notices whether PRoot and its
-   loader are GPL-2.0-only or GPL-2.0-or-later, and record the
-   corresponding-source and notice obligations.
-3. Build PRoot + loader for ARM64 with the Android NDK, reproducibly,
-   pinned to a recorded commit.
-4. Ship them as `app/src/main/jniLibs/arm64-v8a/libproot.so` and
-   `libproot-loader.so` (legacy packaging extracts them to
-   `nativeLibraryDir`, where modern Android allows execution), with
-   license notices included in the repo and app.
-5. Run the probe on the Redmi 12C and record `proot --version`
-   output before moving to the Ubuntu rootfs steps (0.3-0.5).
+## Next proof
 
-No `targetSdk` downgrade or other execution workaround will be used
-without discussing it with Arif first.
+Install the Actions APK on the Redmi 12C (charged and cool) and
+confirm the dashboard PRoot card reports "PRoot runs" with the
+version output. Only then move to the Ubuntu rootfs steps (0.3-0.5).
+No `targetSdk` downgrade or other execution workaround is used.

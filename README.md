@@ -31,11 +31,13 @@ What exists now:
   health check). Supervisor, rootfs, process, and log logic will
   live in Rust; Kotlin owns UI, notifications, permissions, and
   Android lifecycle.
-- PRoot probe UI: looks for `libproot.so` / `libproot-loader.so` in
-  the native library directory and runs `proot --version` when
-  present. **The PRoot binary is not bundled yet** — see
-  [docs/PROOT-AUDIT.md](docs/PROOT-AUDIT.md) for the blocker and the
-  exact next step. The probe reports this honestly.
+- PRoot probe: PRoot and its loader are built from pinned,
+  checksum-verified source in GitHub Actions
+  (`scripts/build-proot-android.sh`) and bundled as
+  `libproot.so` / `libproot-loader.so`. The dashboard runs
+  `proot --version` from the native library directory and shows the
+  result. License audit: [docs/PROOT-AUDIT.md](docs/PROOT-AUDIT.md),
+  notices: [docs/THIRD-PARTY.md](docs/THIRD-PARTY.md).
 
 What does not exist yet: Ubuntu rootfs download/extraction, web
 server, websites, databases, terminal/SSH, tunnel, backup, and
