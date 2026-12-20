@@ -16,14 +16,21 @@
   <img src="https://img.shields.io/badge/version-0.3.0--mvp-FFC24B" alt="Version 0.3.0-mvp">
 </p>
 
+**Railway experience, but on your own Android phone.** Projects made
+of services, one-click templates, deployments with history, logs,
+variables, domains, metrics, and database connection strings — the
+workflow feels like a modern cloud platform, except the server is
+the phone in your drawer and it costs nothing.
+
 DroidHost runs a real Ubuntu user environment on an Android phone —
 without root — and serves websites and small services from it. Point a
 browser on your home network at the phone, or reach it from outside
 through your own Cloudflare Tunnel or router port forwarding.
 
-It is a home server, not a VPS: the hardware is a phone, Android can
-still kill background work, and DroidHost says so honestly instead of
-promising uptime it cannot control. Everything is free. The project is
+It is a home server, not a VPS and not a cloud: there are no
+regions, no scaling, and no teams, because there is one phone.
+Android can still kill background work, and DroidHost says so
+honestly instead of promising uptime it cannot control. Everything is free. The project is
 funded by donations only, with no locked features, no account, and no
 paid tier.
 
@@ -53,9 +60,10 @@ app opens. Read this before installing:
 | --- | --- | --- |
 | Welcome / Ubuntu | First open installs Ubuntu (the foundation, checksum verified); afterwards PRoot runs in the background automatically on every app open | Ubuntu install proven on Redmi 12C; auto-start pending phone test |
 | Dashboard | Server and phone status, plus install choices for PHP, Node.js, Python, SQLite, MariaDB and PostgreSQL | Status proven; installs pending phone test |
-| Website | Create projects from a template, an empty folder, or files/ZIP from phone storage; runtime (Static, PHP, WordPress, Node.js, Python, Manual), port, connected database, start command, environment, local domain, auto-start. Each project has Start, Stop, Pause (real SIGSTOP/SIGCONT), Log, local/LAN address and project files | Built, phone test pending |
+| Website | Railway-style service cards: one-click templates (Static, PHP, Node.js, Python, WordPress) or create from an empty folder / files / ZIP from phone storage; runtime, port, connected database, start command, variables, local domain, auto-start. Each service has Start, Stop, Pause (real SIGSTOP/SIGCONT), Log, and a detail view with Deployments (history, redeploy, restart), Logs, Variables, and Settings (domains, real RAM/CPU-time/uptime metrics) | Built, phone test pending |
+| Usage overview | Running/paused services, databases, deployments recorded, Ubuntu session state | Built, phone test pending |
 | Terminal | Full-screen Ubuntu terminal with a Termux-style shortcut bar (ESC, TAB, CTRL+C/D/Z, arrows, history); one persistent shell, so `cd` and variables carry between commands | Built, phone test pending |
-| Database | List of created databases with type, user, port, start/stop, import/export and delete | Built, phone test pending |
+| Database | Database service cards with type, user, port, copyable connection string, start/stop, import/export and delete | Built, phone test pending |
 | Pengaturan | Network (LAN, public-IP/CGNAT check, port-forwarding and DDNS guidance, Cloudflare Tunnel with your own token, SSH key login on port 2222 LAN-only), local ZIP backup/restore, settings and diagnostics | Built, phone test pending |
 | Supervisor | Health check every 45 seconds, bounded auto-restart, persistent log, boot recovery only if the server was running before the restart | Proven for the web server |
 

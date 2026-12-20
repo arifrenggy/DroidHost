@@ -31,6 +31,7 @@ object AppManager {
 
     private val processes = mutableMapOf<String, Process>()
     private val paused = mutableSetOf<String>()
+    private val startedAt = mutableMapOf<String, Long>()
     private val logs = mutableMapOf<String, StringBuilder>()
 
     fun listApps(context: Context): List<AppEntry> {
@@ -149,6 +150,36 @@ object AppManager {
         return if (ok) "Resumed \"$name\"." else "Could not resume \"$name\"."
     }
 
+    /** Uptime of a running project in ms, or null when stopped. */
+    fun uptimeMillis(name: String): Long? {
+        if (!isRunning(name)) return null
+        val started = startedAt[name] ?: return null
+        return System.currentTimeMillis() - started
+    }
+
+    /** Real RAM/CPU metrics for a running project, or null. */
+    fun metrics(name: String): ProcessTree.Metrics? {
+        val process = processes[name] ?: return null
+        if (!process.isAlive) return null
+        return ProcessTree.metrics(process)
+    }
+
+    /** Save edited project settings (variables, domain, port...). */
+    fun updateApp(context: Context, updated: AppEntry): String? {
+        if (updated.port !in 1024..65535) {
+            return "Port must be between 1024 and 65535."
+        }
+        val apps = listApps(context)
+        if (apps.any { it.name != updated.name && it.port == updated.port }) {
+            return "Port ${updated.port} is already used by another project."
+        }
+        saveApps(
+            context,
+            apps.map { if (it.name == updated.name) updated else it },
+        )
+        return null
+    }
+
     /** Suggested free project port, starting at 8081. */
     fun suggestPort(context: Context): Int {
         val used = listApps(context).map { it.port }.toSet()
@@ -197,6 +228,7 @@ object AppManager {
                 context, listOf("/bin/sh", "-c", script),
             ).start()
             processes[app.name] = process
+            startedAt[app.name] = System.currentTimeMillis()
             val buffer = StringBuilder()
             synchronized(logs) { logs[app.name] = buffer }
             Thread {
@@ -223,6 +255,7 @@ object AppManager {
 
     fun stopApp(name: String): String {
         paused.remove(name)
+        startedAt.remove(name)
         val process = processes.remove(name)
         // A paused (SIGSTOP) tree must be continued before it can die.
         if (process != null) {

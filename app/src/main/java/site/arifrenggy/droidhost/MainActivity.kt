@@ -107,6 +107,10 @@ class MainActivity : ComponentActivity() {
     private var pendingSourceUri: Uri? = null
     private var pendingSourceName: String = ""
 
+    private lateinit var usageBody: TextView
+    private var expandedProject: String? = null
+    private var detailTab = "Deployments"
+
     private lateinit var databasesList: LinearLayout
     private var selectedDbType = "SQLite"
 
@@ -146,6 +150,7 @@ class MainActivity : ComponentActivity() {
         // Pengaturan, diagnostics hidden in Pengaturan.
         addPage(content, "Dashboard") {
             addView(webCard())
+            addView(usageCard())
             addView(runtimeInstallCard())
             addView(deviceCard())
         }
@@ -531,6 +536,317 @@ class MainActivity : ComponentActivity() {
 
 
 
+    // -- Railway-like service detail ---------------------------------
+    // "Railway experience, but on your own Android phone": service
+    // cards, deployments, logs, variables, domains, metrics and
+    // templates are real on-device concepts. No fake regions,
+    // scaling, or teams; limits are labelled honestly.
+
+    private fun usageCard(): View = card("Usage overview") {
+        usageBody = bodyText("")
+        addView(usageBody)
+        addView(mutedText(
+            "Everything runs on this phone. There is no cloud " +
+                "region or scaling; capacity is this device's RAM, " +
+                "storage, battery, and home connection."
+        ))
+    }
+
+    private fun refreshUsage() {
+        if (!::usageBody.isInitialized) return
+        val projects = AppManager.listApps(this) +
+            AppManager.legacyStaticProjects(this)
+        val running = projects.count { AppManager.isRunning(it.name) }
+        val pausedCount = projects.count { AppManager.isPaused(it.name) }
+        val databases = DatabaseManager.list(this).size
+        val deployments = DeploymentManager.listAll(this).size
+        usageBody.text = buildString {
+            appendLine(
+                "Services: $running running" +
+                    (if (pausedCount > 0) ", $pausedCount paused" else "") +
+                    " of ${projects.size} project(s)"
+            )
+            appendLine("Databases: $databases")
+            appendLine("Deployments recorded: $deployments")
+            append(
+                "Ubuntu: " + if (UbuntuSession.isRunning) {
+                    "running in background"
+                } else if (RootfsManager.isInstalled(this@MainActivity)) {
+                    "installed, session not running"
+                } else {
+                    "not installed"
+                }
+            )
+        }
+    }
+
+    private fun createFromTemplate(type: String) {
+        val base = when (type) {
+            "Static" -> "static-site"
+            "PHP" -> "php-app"
+            "Node.js" -> "node-app"
+            "Python" -> "python-app"
+            else -> "wordpress"
+        }
+        var name = base
+        var suffix = 2
+        val existing = AppManager.listApps(this).map { it.name }.toSet()
+        while (name in existing) {
+            name = "$base-$suffix"
+            suffix++
+        }
+        val port = AppManager.suggestPort(this)
+        val error = AppManager.createApp(
+            this, name, type, port, "", "", source = "template",
+        )
+        if (error != null) {
+            projectsStatus.text = error
+            return
+        }
+        DeploymentManager.record(
+            this, name, "created from $type template", "created",
+            "port $port",
+        )
+        projectsStatus.text = when (type) {
+            "WordPress" ->
+                "WordPress project \"$name\" created on port $port. " +
+                    "Install PHP and MariaDB from the Dashboard, " +
+                    "create a database, then follow the README in " +
+                    "its project files."
+            "Static" ->
+                "Static project \"$name\" created on port $port. " +
+                    "Tap Start, then open its address."
+            else ->
+                "$type project \"$name\" created on port $port. " +
+                    "Install the $type runtime from the Dashboard " +
+                    "if needed, then tap Start."
+        }
+        refreshProjects()
+        refreshUsage()
+    }
+
+    private fun redeployProject(project: AppManager.AppEntry, action: String) {
+        val entry = ensureRegistered(project)
+        AppManager.stopApp(entry.name)
+        projectsStatus.text = "$action \"${entry.name}\"…"
+        refreshHandler.postDelayed({
+            val result = AppManager.startApp(this@MainActivity, entry)
+            DeploymentManager.record(
+                this@MainActivity, entry.name, action,
+                if (AppManager.isRunning(entry.name)) {
+                    "running"
+                } else {
+                    "failed to start"
+                },
+                result,
+            )
+            projectsStatus.text = result
+            refreshProjects()
+            refreshUsage()
+        }, 900)
+    }
+
+    private fun projectDetail(project: AppManager.AppEntry): View {
+        val container = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = rounded(cSurfaceVariant, 14)
+            setPadding(dp(14), dp(12), dp(14), dp(12))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+            ).apply { topMargin = dp(10) }
+        }
+        val tabs = listOf("Deployments", "Logs", "Variables", "Settings")
+        container.addView(buttonRow(
+            *tabs.map { tab ->
+                compactButton(
+                    if (tab == detailTab) "● $tab" else tab,
+                ) {
+                    detailTab = tab
+                    refreshProjects()
+                }
+            }.toTypedArray()
+        ))
+        when (detailTab) {
+            "Deployments" -> {
+                container.addView(buttonRow(
+                    compactButton("Redeploy", ButtonKind.PRIMARY) {
+                        redeployProject(project, "redeploy")
+                    },
+                    compactButton("Restart") {
+                        redeployProject(project, "restart")
+                    },
+                ))
+                val history =
+                    DeploymentManager.forProject(this, project.name)
+                if (history.isEmpty()) {
+                    container.addView(emptyState(
+                        "No deployments yet. Start or redeploy " +
+                            "this service and it is recorded here."
+                    ))
+                } else {
+                    history.take(10).forEach { deployment ->
+                        container.addView(bodyText(
+                            "${formatTime(deployment.atMillis)} · " +
+                                "${deployment.action} · " +
+                                deployment.status +
+                                if (deployment.detail.isNotBlank()) {
+                                    "\n${deployment.detail}"
+                                } else {
+                                    ""
+                                }
+                        ).apply { textSize = 13f })
+                        container.addView(divider())
+                    }
+                }
+                container.addView(mutedText(
+                    "A deployment here restarts the process on " +
+                        "this phone. There is no cloud build step."
+                ))
+            }
+            "Logs" -> {
+                container.addView(bodyText(
+                    AppManager.log(project.name)
+                        .ifBlank { "(no log yet; start the service)" }
+                ).apply {
+                    typeface = Typeface.MONOSPACE
+                    textSize = 12f
+                    setTextIsSelectable(true)
+                })
+                container.addView(actionButton("Refresh log") {
+                    refreshProjects()
+                })
+            }
+            "Variables" -> {
+                container.addView(mutedText(
+                    "Environment variables for this service, one " +
+                        "KEY=value per line. Applied on next start " +
+                        "or redeploy. PORT and DROIDHOST_DATABASE " +
+                        "are set by DroidHost."
+                ))
+                val envEditor = EditText(this).styled().apply {
+                    setText(project.env)
+                    hint = "KEY=value"
+                    minLines = 4
+                    gravity = Gravity.TOP
+                    typeface = Typeface.MONOSPACE
+                    textSize = 13f
+                }
+                container.addView(envEditor)
+                container.addView(actionButton("Save variables") {
+                    val error = AppManager.updateApp(
+                        this@MainActivity,
+                        project.copy(env = envEditor.text.toString()),
+                    )
+                    projectsStatus.text = error
+                        ?: "Variables saved. Redeploy to apply."
+                    refreshProjects()
+                })
+            }
+            else -> {
+                container.addView(sectionTitle("Domains"))
+                container.addView(bodyText(
+                    WebServer.addressLines(project.port) +
+                        if (project.domain.isNotBlank()) {
+                            "\nhttp://${project.domain}:${project.port}/" +
+                                " (add this name to your router DNS " +
+                                "or device hosts file)"
+                        } else {
+                            "\nNo local domain set."
+                        }
+                ).apply {
+                    typeface = Typeface.MONOSPACE
+                    textSize = 13f
+                })
+                container.addView(sectionTitle("Metrics"))
+                val metrics = AppManager.metrics(project.name)
+                val uptime = AppManager.uptimeMillis(project.name)
+                container.addView(bodyText(
+                    if (metrics == null) {
+                        "Metrics unavailable: service is stopped " +
+                            "or its process cannot be measured."
+                    } else {
+                        "RAM: ${metrics.rssKb / 1024} MB · " +
+                            "CPU time: " +
+                            "%.1f s".format(metrics.cpuSeconds) +
+                            (if (uptime != null) {
+                                " · Uptime: ${formatDuration(uptime)}"
+                            } else {
+                                ""
+                            })
+                    }
+                ))
+                container.addView(sectionTitle("Service settings"))
+                val portEditor = EditText(this).styled().apply {
+                    setText(project.port.toString())
+                    hint = "Port"
+                    setSingleLine(true)
+                    inputType = android.text.InputType.TYPE_CLASS_NUMBER
+                }
+                container.addView(portEditor)
+                val domainEditor = EditText(this).styled().apply {
+                    setText(project.domain)
+                    hint = "Local domain (optional)"
+                    setSingleLine(true)
+                }
+                container.addView(domainEditor)
+                val commandEditor = EditText(this).styled().apply {
+                    setText(project.command)
+                    hint = "Start command"
+                    setSingleLine(true)
+                }
+                container.addView(commandEditor)
+                val autoStartEditor = CheckBox(this).styled().apply {
+                    text = "Start automatically when DroidHost opens"
+                    isChecked = project.autoStart
+                }
+                container.addView(autoStartEditor)
+                container.addView(actionButton("Save settings") {
+                    val error = AppManager.updateApp(
+                        this@MainActivity,
+                        project.copy(
+                            port = portEditor.text.toString()
+                                .toIntOrNull() ?: 0,
+                            domain = domainEditor.text.toString().trim(),
+                            command = commandEditor.text.toString().trim(),
+                            autoStart = autoStartEditor.isChecked,
+                        ),
+                    )
+                    projectsStatus.text = error
+                        ?: "Settings saved. Redeploy to apply."
+                    refreshProjects()
+                })
+            }
+        }
+        return container
+    }
+
+    private fun formatTime(millis: Long): String =
+        java.text.SimpleDateFormat(
+            "dd MMM HH:mm:ss", java.util.Locale.US,
+        ).format(java.util.Date(millis))
+
+    private fun copyText(label: String, text: String) {
+        val clipboard = getSystemService(
+            android.content.ClipboardManager::class.java,
+        )
+        clipboard.setPrimaryClip(
+            android.content.ClipData.newPlainText(label, text)
+        )
+    }
+
+    private fun connectionString(entry: DatabaseManager.DbEntry): String =
+        when (entry.type) {
+            "SQLite" -> "sqlite:///root/databases/${entry.name}.db"
+            "MariaDB" ->
+                "mysql://${entry.user}:<password>@127.0.0.1:" +
+                    "${entry.port}/${entry.name}"
+            else ->
+                "postgresql://${entry.user}:<password>@127.0.0.1:" +
+                    "${entry.port}/${entry.name}"
+        }
+
+
     // -- Welcome / foundation ----------------------------------------
 
     /**
@@ -762,6 +1078,17 @@ class MainActivity : ComponentActivity() {
         ))
         projectsStatus = mutedText("")
         addView(projectsStatus)
+        addView(sectionTitle("Start from a template"))
+        addView(buttonRow(
+            *listOf("Static", "PHP", "Node.js").map { type ->
+                compactButton(type) { createFromTemplate(type) }
+            }.toTypedArray()
+        ))
+        addView(buttonRow(
+            *listOf("Python", "WordPress").map { type ->
+                compactButton(type) { createFromTemplate(type) }
+            }.toTypedArray()
+        ))
         val form = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
             visibility = View.GONE
@@ -977,25 +1304,63 @@ class MainActivity : ComponentActivity() {
             row.addView(buttonRow(
                 compactButton("Start", ButtonKind.PRIMARY) {
                     val entry = ensureRegistered(project)
-                    projectsStatus.text =
+                    val result =
                         AppManager.startApp(this@MainActivity, entry)
+                    DeploymentManager.record(
+                        this@MainActivity, entry.name, "deploy",
+                        if (AppManager.isRunning(entry.name)) {
+                            "running"
+                        } else {
+                            "failed to start"
+                        },
+                        result,
+                    )
+                    projectsStatus.text = result
                     refreshProjects()
+                    refreshUsage()
                 },
                 compactButton("Stop", ButtonKind.DANGER) {
-                    projectsStatus.text =
-                        AppManager.stopApp(project.name)
+                    val result = AppManager.stopApp(project.name)
+                    DeploymentManager.record(
+                        this@MainActivity, project.name, "stop",
+                        "stopped", result,
+                    )
+                    projectsStatus.text = result
                     refreshProjects()
+                    refreshUsage()
                 },
                 compactButton(if (paused) "Resume" else "Pause") {
-                    projectsStatus.text = if (paused) {
+                    val result = if (paused) {
                         AppManager.resumeApp(project.name)
                     } else {
                         AppManager.pauseApp(project.name)
                     }
+                    DeploymentManager.record(
+                        this@MainActivity, project.name,
+                        if (paused) "resume" else "pause",
+                        if (paused) "running" else "paused", result,
+                    )
+                    projectsStatus.text = result
                     refreshProjects()
+                    refreshUsage()
                 },
             ))
             row.addView(buttonRow(
+                compactButton(
+                    if (expandedProject == project.name) {
+                        "Hide detail"
+                    } else {
+                        "Detail"
+                    },
+                ) {
+                    expandedProject =
+                        if (expandedProject == project.name) {
+                            null
+                        } else {
+                            project.name
+                        }
+                    refreshProjects()
+                },
                 compactButton("Log") {
                     AlertDialog.Builder(this@MainActivity)
                         .setTitle("${project.name} log")
@@ -1031,6 +1396,26 @@ class MainActivity : ComponentActivity() {
                         .show()
                 },
             ))
+            if (running) {
+                val metrics = AppManager.metrics(project.name)
+                val uptime = AppManager.uptimeMillis(project.name)
+                row.addView(mutedText(
+                    if (metrics == null) {
+                        "Metrics unavailable for this process."
+                    } else {
+                        "RAM ${metrics.rssKb / 1024} MB · CPU time " +
+                            "%.1f s".format(metrics.cpuSeconds) +
+                            (if (uptime != null) {
+                                " · up ${formatDuration(uptime)}"
+                            } else {
+                                ""
+                            })
+                    }
+                ))
+            }
+            if (expandedProject == project.name) {
+                row.addView(projectDetail(project))
+            }
             projectsList.addView(row)
         }
     }
@@ -1775,7 +2160,21 @@ class MainActivity : ComponentActivity() {
                     )
                 },
             ))
+            row.addView(bodyText(connectionString(entry)).apply {
+                typeface = Typeface.MONOSPACE
+                textSize = 12f
+                setTextIsSelectable(true)
+            })
             row.addView(buttonRow(
+                compactButton("Copy connection string") {
+                    copyText(
+                        "${entry.name} connection",
+                        connectionString(entry),
+                    )
+                    dbStatus.text =
+                        "Connection string copied. Replace " +
+                            "<password> with the database password."
+                },
                 compactButton("Export") {
                     runUbuntuLong(
                         "Export ${entry.name}",
@@ -2158,6 +2557,7 @@ class MainActivity : ComponentActivity() {
             .forEach { it.alpha = if (it.isEnabled) 1f else 0.45f }
 
         supervisorBody.text = supervisorLines()
+        refreshUsage()
         val webPort = ServerState.webPort(this)
         setPill(webStatus, "● Checking port $webPort…", null)
         webBody.text = buildString {

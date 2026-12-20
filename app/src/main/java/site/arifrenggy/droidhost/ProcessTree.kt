@@ -58,6 +58,51 @@ object ProcessTree {
         return result.reversed()
     }
 
+    data class Metrics(val rssKb: Long, val cpuSeconds: Double)
+
+    /**
+     * Real per-service metrics from /proc: resident memory summed
+     * over the process tree, and total CPU time consumed. Returns
+     * null when the process is gone or /proc is unreadable; the UI
+     * then says unavailable instead of inventing numbers.
+     */
+    fun metrics(process: Process): Metrics? {
+        val rootPid = pidOf(process) ?: return null
+        var rssKb = 0L
+        var cpuTicks = 0L
+        var any = false
+        treePids(rootPid).forEach { pid ->
+            val status = runCatching {
+                File("/proc/$pid/status").readText()
+            }.getOrNull()
+            if (status != null) {
+                any = true
+                status.lineSequence().forEach { line ->
+                    if (line.startsWith("VmRSS:")) {
+                        rssKb += line.filter { it.isDigit() }
+                            .toLongOrNull() ?: 0L
+                    }
+                }
+            }
+            val stat = runCatching {
+                File("/proc/$pid/stat").readText()
+            }.getOrNull()
+            if (stat != null) {
+                val close = stat.lastIndexOf(')')
+                if (close >= 0) {
+                    val rest = stat.substring(close + 2).split(' ')
+                    // utime/stime are fields 14/15 overall, index
+                    // 11/12 after comm+state are removed.
+                    cpuTicks += (rest.getOrNull(11)?.toLongOrNull() ?: 0L) +
+                        (rest.getOrNull(12)?.toLongOrNull() ?: 0L)
+                }
+            }
+        }
+        if (!any) return null
+        // USER_HZ is 100 on Android/Linux ARM64.
+        return Metrics(rssKb, cpuTicks / 100.0)
+    }
+
     /** Send [signal] to the process and all its descendants. */
     fun signalTree(process: Process, signal: Int): Boolean {
         val rootPid = pidOf(process) ?: return false
