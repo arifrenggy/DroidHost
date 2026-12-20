@@ -4,9 +4,12 @@ import android.Manifest
 import android.app.AlertDialog
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.content.res.ColorStateList
+import android.content.res.Configuration
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.RippleDrawable
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -16,6 +19,7 @@ import android.view.View
 import android.widget.Button
 import android.widget.CheckBox
 import android.widget.EditText
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ProgressBar
 import android.widget.ScrollView
@@ -37,8 +41,16 @@ class MainActivity : ComponentActivity() {
 
     private val executor = Executors.newSingleThreadExecutor()
     private val pages = mutableMapOf<String, LinearLayout>()
-    private val navButtons = mutableMapOf<String, Button>()
+    private val navItems = mutableMapOf<String, NavItem>()
     private var currentPage = "Dashboard"
+    private lateinit var pageSubtitle: TextView
+    private lateinit var contentScroll: ScrollView
+
+    private class NavItem(
+        val pill: LinearLayout,
+        val icon: ImageView,
+        val label: TextView,
+    )
 
     private lateinit var deviceBody: TextView
     private lateinit var batteryWarning: TextView
@@ -101,33 +113,34 @@ class MainActivity : ComponentActivity() {
 
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(16), dp(20), dp(16), dp(24))
-            setBackgroundColor(COLOR_BACKGROUND)
+            setBackgroundColor(cBg)
         }
-
-        root.addView(header())
-        root.addView(navBar())
+        root.addView(topBar())
+        val content = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(16), dp(8), dp(16), dp(24))
+        }
         // Professional multi-page layout. Stage 0 debug cards
         // (PRoot probe, test service, technical details, Rust core)
         // live only under Settings > Diagnostics.
-        addPage(root, "Dashboard") {
-            addView(deviceCard())
+        addPage(content, "Dashboard") {
             addView(webCard())
+            addView(deviceCard())
         }
-        addPage(root, "Websites") {
+        addPage(content, "Websites") {
             addView(sitesCard())
             addView(appsCard())
         }
-        addPage(root, "Terminal") { addView(terminalCard()) }
-        addPage(root, "Files") { addView(filesCard()) }
-        addPage(root, "Databases") { addView(databasesCard()) }
-        addPage(root, "Network") { addView(networkCard()) }
-        addPage(root, "Settings") {
+        addPage(content, "Terminal") { addView(terminalCard()) }
+        addPage(content, "Files") { addView(filesCard()) }
+        addPage(content, "Databases") { addView(databasesCard()) }
+        addPage(content, "Network") { addView(networkCard()) }
+        addPage(content, "Settings") {
             addView(ubuntuCard())
             addView(backupCard())
             addView(settingsCard())
             addView(card("Diagnostics") {
-                addView(bodyText(
+                addView(mutedText(
                     "Technical checks for troubleshooting. Normal use " +
                         "does not need this section."
                 ))
@@ -137,12 +150,34 @@ class MainActivity : ComponentActivity() {
             addView(prootCard())
             addView(detailsCard())
         }
+        addPage(content, "More") { addView(moreCard()) }
+        contentScroll = ScrollView(this).apply {
+            setBackgroundColor(cBg)
+            isFillViewport = true
+            addView(content)
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f,
+            )
+        }
+        root.addView(contentScroll)
+        root.addView(bottomNav())
+        setContentView(root)
         showPage("Dashboard")
-
-        setContentView(ScrollView(this).apply {
-            setBackgroundColor(COLOR_BACKGROUND)
-            addView(root)
-        })
+        onBackPressedDispatcher.addCallback(
+            this,
+            object : androidx.activity.OnBackPressedCallback(true) {
+                override fun handleOnBackPressed() {
+                    when (currentPage) {
+                        "Databases", "Network", "Settings" -> showPage("More")
+                        "Dashboard" -> {
+                            isEnabled = false
+                            onBackPressedDispatcher.onBackPressed()
+                        }
+                        else -> showPage("Dashboard")
+                    }
+                }
+            },
+        )
         refresh()
         runProotProbe()
         firstRunSetupIfNeeded()
@@ -162,27 +197,54 @@ class MainActivity : ComponentActivity() {
         root.addView(page)
     }
 
-    private fun navBar(): View {
+    private fun bottomNav(): View {
         val bar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
+            setBackgroundColor(cSurface)
+            elevation = dp(8).toFloat()
+            setPadding(dp(8), dp(6), dp(8), dp(8))
         }
         listOf(
-            "Dashboard", "Websites", "Terminal", "Files",
-            "Databases", "Network", "Settings",
-        ).forEach { name ->
-            val button = Button(this).apply {
-                text = name
-                isAllCaps = false
-                textSize = 12f
+            Triple("Dashboard", R.drawable.ic_nav_home, "Dashboard"),
+            Triple("Websites", R.drawable.ic_nav_sites, "Websites"),
+            Triple("Terminal", R.drawable.ic_nav_terminal, "Terminal"),
+            Triple("Files", R.drawable.ic_nav_files, "Files"),
+            Triple("More", R.drawable.ic_nav_more, "More"),
+        ).forEach { (name, iconRes, label) ->
+            val icon = ImageView(this).apply {
+                setImageResource(iconRes)
+                layoutParams = LinearLayout.LayoutParams(dp(24), dp(24))
+                contentDescription = label
+            }
+            val pill = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER
+                setPadding(dp(16), dp(4), dp(16), dp(4))
+                addView(icon)
+            }
+            val text = TextView(this).apply {
+                this.text = label
+                textSize = 11f
+                gravity = Gravity.CENTER
+                setPadding(0, dp(2), 0, 0)
+            }
+            val item = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                gravity = Gravity.CENTER_HORIZONTAL
+                isClickable = true
+                isFocusable = true
+                contentDescription = label
+                layoutParams = LinearLayout.LayoutParams(
+                    0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f,
+                )
+                addView(pill)
+                addView(text)
                 setOnClickListener { showPage(name) }
             }
-            navButtons[name] = button
-            bar.addView(button)
+            navItems[name] = NavItem(pill, icon, text)
+            bar.addView(item)
         }
-        return android.widget.HorizontalScrollView(this).apply {
-            isHorizontalScrollBarEnabled = false
-            addView(bar)
-        }
+        return bar
     }
 
     private fun showPage(name: String) {
@@ -190,15 +252,39 @@ class MainActivity : ComponentActivity() {
         pages.forEach { (pageName, page) ->
             page.visibility = if (pageName == name) View.VISIBLE else View.GONE
         }
-        navButtons.forEach { (pageName, button) ->
-            button.setTextColor(
-                if (pageName == name) COLOR_OK else COLOR_MUTED
-            )
-            button.typeface = if (pageName == name) {
+        val highlighted = when (name) {
+            "Databases", "Network", "Settings", "More" -> "More"
+            else -> name
+        }
+        navItems.forEach { (dest, item) ->
+            val selected = dest == highlighted
+            item.pill.background = if (selected) {
+                rounded(cSuccessTint, 999)
+            } else {
+                rounded(Color.TRANSPARENT, 999)
+            }
+            item.icon.setColorFilter(if (selected) cAccentText else cMuted)
+            item.label.setTextColor(if (selected) cAccentText else cMuted)
+            item.label.typeface = if (selected) {
                 Typeface.DEFAULT_BOLD
             } else {
                 Typeface.DEFAULT
             }
+        }
+        if (::pageSubtitle.isInitialized) {
+            pageSubtitle.text = when (name) {
+                "Dashboard" -> "Your home server at a glance"
+                "Websites" -> "Static sites and apps"
+                "Terminal" -> "Ubuntu command line"
+                "Files" -> "Files inside Ubuntu"
+                "Databases" -> "SQLite, MariaDB, PostgreSQL"
+                "Network" -> "Local access, tunnel, SSH"
+                "Settings" -> "Ubuntu, backup, diagnostics"
+                else -> "Databases, network, settings"
+            }
+        }
+        if (::contentScroll.isInitialized) {
+            contentScroll.post { contentScroll.scrollTo(0, 0) }
         }
         if (name == "Files") refreshFiles()
         if (name == "Websites") refreshSites()
@@ -264,19 +350,111 @@ class MainActivity : ComponentActivity() {
 
     // -- Sections -----------------------------------------------------
 
-    private fun header(): View = LinearLayout(this).apply {
-        orientation = LinearLayout.VERTICAL
-        setPadding(dp(4), dp(4), dp(4), dp(14))
-        addView(TextView(context).apply {
-            text = "DroidHost"
-            textSize = 28f
-            typeface = Typeface.DEFAULT_BOLD
-            setTextColor(COLOR_TEXT)
+    private fun topBar(): View = LinearLayout(this).apply {
+        orientation = LinearLayout.HORIZONTAL
+        gravity = Gravity.CENTER_VERTICAL
+        setBackgroundColor(cBg)
+        setPadding(dp(16), dp(12), dp(16), dp(8))
+        addView(LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
+            background = rounded(COLOR_DEEP, 12)
+            layoutParams = LinearLayout.LayoutParams(dp(44), dp(44))
+            addView(ImageView(context).apply {
+                setImageResource(R.drawable.ic_logo_mark)
+                layoutParams = LinearLayout.LayoutParams(dp(32), dp(32))
+                contentDescription = "DroidHost logo"
+            })
         })
-        addView(TextView(context).apply {
-            text = "Home server on your Android phone"
-            textSize = 14f
-            setTextColor(COLOR_MUTED)
+        addView(LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f,
+            ).apply { marginStart = dp(12) }
+            addView(TextView(context).apply {
+                text = "DroidHost"
+                textSize = 20f
+                typeface = Typeface.DEFAULT_BOLD
+                setTextColor(cText)
+            })
+            pageSubtitle = TextView(context).apply {
+                text = "Your home server at a glance"
+                textSize = 13f
+                setTextColor(cMuted)
+            }
+            addView(pageSubtitle)
+        })
+    }
+
+    private fun moreCard(): View = card("More") {
+        addView(menuRow(
+            R.drawable.ic_nav_database, "Databases",
+            "SQLite, MariaDB and PostgreSQL",
+        ) { showPage("Databases") })
+        addView(divider())
+        addView(menuRow(
+            R.drawable.ic_nav_network, "Network",
+            "Local access, Cloudflare Tunnel, SSH",
+        ) { showPage("Network") })
+        addView(divider())
+        addView(menuRow(
+            R.drawable.ic_nav_settings, "Settings",
+            "Ubuntu, backup and diagnostics",
+        ) { showPage("Settings") })
+        addView(mutedText(
+            "DroidHost 0.2.0-mvp · Free and open source (GPLv3). " +
+                "No locked features; donations only."
+        ).apply {
+            gravity = Gravity.CENTER
+            setPadding(0, dp(16), 0, 0)
+        })
+    }
+
+    private fun menuRow(
+        iconRes: Int,
+        title: String,
+        subtitle: String,
+        onClick: () -> Unit,
+    ): View = LinearLayout(this).apply {
+        orientation = LinearLayout.HORIZONTAL
+        gravity = Gravity.CENTER_VERTICAL
+        isClickable = true
+        isFocusable = true
+        contentDescription = title
+        setPadding(0, dp(10), 0, dp(10))
+        setOnClickListener { onClick() }
+        addView(LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
+            background = rounded(cSurfaceVariant, 12)
+            layoutParams = LinearLayout.LayoutParams(dp(44), dp(44))
+            addView(ImageView(context).apply {
+                setImageResource(iconRes)
+                setColorFilter(cAccentText)
+                layoutParams = LinearLayout.LayoutParams(dp(24), dp(24))
+            })
+        })
+        addView(LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f,
+            ).apply { marginStart = dp(14) }
+            addView(TextView(context).apply {
+                text = title
+                textSize = 16f
+                typeface = Typeface.DEFAULT_BOLD
+                setTextColor(cText)
+            })
+            addView(TextView(context).apply {
+                text = subtitle
+                textSize = 13f
+                setTextColor(cMuted)
+            })
+        })
+        addView(ImageView(context).apply {
+            setImageResource(R.drawable.ic_chevron)
+            setColorFilter(cMuted)
+            layoutParams = LinearLayout.LayoutParams(dp(20), dp(20))
         })
     }
 
@@ -284,7 +462,7 @@ class MainActivity : ComponentActivity() {
         deviceBody = bodyText("")
         addView(deviceBody)
         batteryWarning = bodyText("").apply {
-            setTextColor(COLOR_WARNING)
+            setTextColor(cWarning)
             visibility = View.GONE
         }
         addView(batteryWarning)
@@ -314,7 +492,7 @@ class MainActivity : ComponentActivity() {
             ServerForegroundService.stop(this@MainActivity)
             refresh()
         })
-        addView(CheckBox(context).apply {
+        addView(CheckBox(context).styled().apply {
             text = "Start after phone restart"
             isChecked = ServerState.isAutostartEnabled(this@MainActivity)
             setOnCheckedChangeListener { _, checked ->
@@ -401,7 +579,7 @@ class MainActivity : ComponentActivity() {
         ))
         sitesStatus = bodyText("")
         addView(sitesStatus)
-        siteNameInput = EditText(context).apply {
+        siteNameInput = EditText(context).styled().apply {
             hint = "New site name, e.g. my-site"
             setSingleLine(true)
         }
@@ -422,7 +600,7 @@ class MainActivity : ComponentActivity() {
         }
         addView(sitesList)
         addView(bodyText("index.html editor (tap Edit on a site first):"))
-        siteEditor = EditText(context).apply {
+        siteEditor = EditText(context).styled().apply {
             typeface = Typeface.MONOSPACE
             textSize = 12f
             minLines = 8
@@ -520,7 +698,7 @@ class MainActivity : ComponentActivity() {
             "Runs one command inside Ubuntu through PRoot. Each command " +
                 "starts in /root; cd does not carry to the next command yet."
         ))
-        terminalInput = EditText(context).apply {
+        terminalInput = EditText(context).styled().apply {
             hint = "e.g. uname -a"
             typeface = Typeface.MONOSPACE
             setSingleLine(true)
@@ -603,7 +781,7 @@ class MainActivity : ComponentActivity() {
                 installRuntime(runtime)
             })
         }
-        val nameInput = EditText(context).apply {
+        val nameInput = EditText(context).styled().apply {
             hint = "App name, e.g. my-app"
             setSingleLine(true)
         }
@@ -616,18 +794,18 @@ class MainActivity : ComponentActivity() {
                 AppManager.TYPES[(index + 1) % AppManager.TYPES.size]
             typeLabel.text = "Type: $selectedAppType (tap to change)"
         })
-        val portInput = EditText(context).apply {
+        val portInput = EditText(context).styled().apply {
             hint = "Port, e.g. 8081"
             setSingleLine(true)
             inputType = android.text.InputType.TYPE_CLASS_NUMBER
         }
         addView(portInput)
-        val commandInput = EditText(context).apply {
+        val commandInput = EditText(context).styled().apply {
             hint = "Start command (blank = default for type; required for Manual)"
             setSingleLine(true)
         }
         addView(commandInput)
-        val envInput = EditText(context).apply {
+        val envInput = EditText(context).styled().apply {
             hint = "Environment, one KEY=value per line (optional)"
             minLines = 2
             gravity = Gravity.TOP
@@ -762,7 +940,7 @@ class MainActivity : ComponentActivity() {
             startActivityForResult(intent, REQUEST_UPLOAD)
         })
         addView(actionButton("New folder") {
-            val input = EditText(this@MainActivity).apply { hint = "Folder name" }
+            val input = EditText(this@MainActivity).styled().apply { hint = "Folder name" }
             AlertDialog.Builder(this@MainActivity)
                 .setTitle("New folder in $filesGuestPath")
                 .setView(input)
@@ -867,7 +1045,7 @@ class MainActivity : ComponentActivity() {
                         }.apply { isDaemon = true; start() }
                     }
                     "Rename" -> {
-                        val input = EditText(this).apply { setText(file.name) }
+                        val input = EditText(this).styled().apply { setText(file.name) }
                         AlertDialog.Builder(this)
                             .setTitle("Rename")
                             .setView(input)
@@ -1037,12 +1215,12 @@ class MainActivity : ComponentActivity() {
         ))
         dbStatus = bodyText("")
         addView(dbStatus)
-        val nameInput = EditText(context).apply {
+        val nameInput = EditText(context).styled().apply {
             hint = "Database / user name, e.g. myapp"
             setSingleLine(true)
         }
         addView(nameInput)
-        val passInput = EditText(context).apply {
+        val passInput = EditText(context).styled().apply {
             hint = "Password for the new database user"
             setSingleLine(true)
             inputType = android.text.InputType.TYPE_CLASS_TEXT or
@@ -1231,7 +1409,7 @@ class MainActivity : ComponentActivity() {
                 "router (DHCP reservation) so it does not change. " +
                 "Only forward website ports, never SSH or databases."
         ))
-        val ddnsInput = EditText(context).apply {
+        val ddnsInput = EditText(context).styled().apply {
             hint = "DDNS update URL from your provider (optional)"
             setSingleLine(true)
         }
@@ -1262,7 +1440,7 @@ class MainActivity : ComponentActivity() {
                 "account, copy its token, paste it below. The token is " +
                 "stored only on this phone and never shown in logs."
         ))
-        val tokenInput = EditText(context).apply {
+        val tokenInput = EditText(context).styled().apply {
             hint = "Cloudflare Tunnel token"
             setSingleLine(true)
             inputType = android.text.InputType.TYPE_CLASS_TEXT or
@@ -1300,7 +1478,7 @@ class MainActivity : ComponentActivity() {
                 "only, port 2222. Paste your public key, then connect " +
                 "with: ssh -p 2222 root@<phone-local-IP>"
         ))
-        val keyInput = EditText(context).apply {
+        val keyInput = EditText(context).styled().apply {
             hint = "SSH public key (ssh-ed25519 AAAA...)"
             minLines = 2
             gravity = Gravity.TOP
@@ -1400,14 +1578,14 @@ class MainActivity : ComponentActivity() {
 
     private fun settingsCard(): View = card("Settings") {
         val prefs = getSharedPreferences("droidhost_settings", MODE_PRIVATE)
-        addView(CheckBox(context).apply {
+        addView(CheckBox(context).styled().apply {
             text = "Start server automatically after phone restart"
             isChecked = ServerState.isAutostartEnabled(this@MainActivity)
             setOnCheckedChangeListener { _, checked ->
                 ServerState.setAutostartEnabled(this@MainActivity, checked)
             }
         })
-        addView(CheckBox(context).apply {
+        addView(CheckBox(context).styled().apply {
             text = "Send crash reports (optional, asks first, " +
                 "never includes your files or domains)"
             isChecked = prefs.getBoolean("crash_reports", false)
@@ -1517,6 +1695,8 @@ class MainActivity : ComponentActivity() {
         ubuntuInstallButton.isEnabled = !ubuntuBusy && !installed
         ubuntuCommandsButton.isEnabled = !ubuntuBusy && installed
         ubuntuDeleteButton.isEnabled = !ubuntuBusy && installed
+        listOf(ubuntuInstallButton, ubuntuCommandsButton, ubuntuDeleteButton)
+            .forEach { it.alpha = if (it.isEnabled) 1f else 0.45f }
 
         refreshSites()
         supervisorBody.text = supervisorLines()
@@ -1780,62 +1960,255 @@ class MainActivity : ComponentActivity() {
 
     // -- Small view helpers -------------------------------------------
 
+    // -- Design system -------------------------------------------------
+    // Brand from docs/assets/logo.svg: deep green, green accent, amber
+    // used sparingly (logo dots / status only). Warm neutral light
+    // theme; dark theme is green-charcoal, not an inversion.
+
+    private val darkMode: Boolean
+        get() = (resources.configuration.uiMode and
+            Configuration.UI_MODE_NIGHT_MASK) ==
+            Configuration.UI_MODE_NIGHT_YES
+    private val cBg get() = if (darkMode) 0xFF0C1512.toInt() else 0xFFF7F8F7.toInt()
+    private val cSurface get() = if (darkMode) 0xFF15231D.toInt() else Color.WHITE
+    private val cSurfaceVariant
+        get() = if (darkMode) 0xFF1E2F27.toInt() else 0xFFEEF3F0.toInt()
+    private val cOutline get() = if (darkMode) 0xFF2C4036.toInt() else 0xFFD8E0DA.toInt()
+    private val cText get() = if (darkMode) 0xFFE8F0EB.toInt() else 0xFF14201A.toInt()
+    private val cMuted get() = if (darkMode) 0xFF9DB3A7.toInt() else 0xFF5A6B61.toInt()
+    private val cPrimary get() = 0xFF0E7A5F.toInt()
+    private val cAccentText
+        get() = if (darkMode) 0xFF4CC29A.toInt() else 0xFF0B6B52.toInt()
+    private val cSuccess get() = cAccentText
+    private val cSuccessTint
+        get() = if (darkMode) 0xFF173A2C.toInt() else 0xFFE2F1EA.toInt()
+    private val cWarning
+        get() = if (darkMode) 0xFFF0A35E.toInt() else 0xFFB34700.toInt()
+    private val cWarningTint
+        get() = if (darkMode) 0xFF3A2A17.toInt() else 0xFFFBEEDD.toInt()
+    private val cDanger
+        get() = if (darkMode) 0xFFF28B82.toInt() else 0xFFB3261E.toInt()
+    private val cDangerTint
+        get() = if (darkMode) 0xFF3A1F1D.toInt() else 0xFFF9E7E5.toInt()
+
+    private fun rounded(
+        color: Int,
+        radiusDp: Int,
+        strokeColor: Int? = null,
+    ): GradientDrawable = GradientDrawable().apply {
+        setColor(color)
+        cornerRadius = dp(radiusDp).toFloat()
+        if (strokeColor != null) setStroke(dp(1), strokeColor)
+    }
+
     private fun card(title: String, content: LinearLayout.() -> Unit): View =
         LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            background = GradientDrawable().apply {
-                setColor(Color.WHITE)
-                cornerRadius = dp(16).toFloat()
-                setStroke(dp(1), COLOR_BORDER)
-            }
-            setPadding(dp(16), dp(14), dp(16), dp(14))
+            background = rounded(cSurface, 20, cOutline)
+            elevation = dp(1).toFloat()
+            setPadding(dp(20), dp(18), dp(20), dp(18))
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT,
-            ).apply { bottomMargin = dp(12) }
+            ).apply { bottomMargin = dp(14) }
             addView(TextView(context).apply {
                 text = title
-                textSize = 17f
+                textSize = 18f
                 typeface = Typeface.DEFAULT_BOLD
-                setTextColor(COLOR_TEXT)
-                setPadding(0, 0, 0, dp(8))
+                setTextColor(cText)
+                setPadding(0, 0, 0, dp(10))
             })
             content()
         }
 
     private fun bodyText(text: String): TextView = TextView(this).apply {
         this.text = text
-        textSize = 14f
-        setTextColor(COLOR_TEXT)
+        textSize = 14.5f
+        setTextColor(cText)
         setPadding(0, dp(2), 0, dp(6))
-        setLineSpacing(0f, 1.15f)
+        setLineSpacing(0f, 1.3f)
+    }
+
+    private fun mutedText(text: String): TextView = TextView(this).apply {
+        this.text = text
+        textSize = 13.5f
+        setTextColor(cMuted)
+        setPadding(0, dp(2), 0, dp(6))
+        setLineSpacing(0f, 1.3f)
+    }
+
+    private fun sectionTitle(text: String): TextView = TextView(this).apply {
+        this.text = text
+        textSize = 15f
+        typeface = Typeface.DEFAULT_BOLD
+        setTextColor(cText)
+        setPadding(0, dp(14), 0, dp(4))
+    }
+
+    private fun divider(): View = View(this).apply {
+        setBackgroundColor(cOutline)
+        layoutParams = LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT, dp(1),
+        ).apply { topMargin = dp(2); bottomMargin = dp(2) }
+    }
+
+    private fun emptyState(text: String): TextView = TextView(this).apply {
+        this.text = text
+        textSize = 14f
+        setTextColor(cMuted)
+        gravity = Gravity.CENTER
+        background = rounded(cSurfaceVariant, 16)
+        setPadding(dp(20), dp(20), dp(20), dp(20))
+        layoutParams = LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT,
+        ).apply { topMargin = dp(8); bottomMargin = dp(8) }
     }
 
     private fun statusPill(text: String): TextView = TextView(this).apply {
         this.text = text
-        textSize = 14f
+        textSize = 13f
         typeface = Typeface.DEFAULT_BOLD
-        gravity = Gravity.START
-        setPadding(0, dp(2), 0, dp(6))
+        setTextColor(cMuted)
+        background = rounded(cSurfaceVariant, 999)
+        setPadding(dp(12), dp(6), dp(12), dp(6))
+        layoutParams = LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.WRAP_CONTENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT,
+        ).apply { bottomMargin = dp(8) }
     }
 
     private fun setPill(view: TextView, text: String, ok: Boolean?) {
         view.text = text
         view.setTextColor(
             when (ok) {
-                true -> COLOR_OK
-                false -> COLOR_WARNING
-                null -> COLOR_MUTED
+                true -> cSuccess
+                false -> cWarning
+                null -> cMuted
             }
+        )
+        view.background = rounded(
+            when (ok) {
+                true -> cSuccessTint
+                false -> cWarningTint
+                null -> cSurfaceVariant
+            },
+            999,
         )
     }
 
-    private fun actionButton(text: String, onClick: () -> Unit): Button =
-        Button(this).apply {
-            this.text = text
-            isAllCaps = false
-            setOnClickListener { onClick() }
+    private enum class ButtonKind { PRIMARY, SECONDARY, DANGER }
+
+    private fun styledButton(
+        text: String,
+        kind: ButtonKind,
+        compact: Boolean = false,
+        onClick: () -> Unit,
+    ): Button = Button(this).apply {
+        this.text = text
+        isAllCaps = false
+        textSize = if (compact) 13.5f else 15f
+        if (kind == ButtonKind.PRIMARY) typeface = Typeface.DEFAULT_BOLD
+        minHeight = dp(if (compact) 44 else 52)
+        minimumHeight = dp(if (compact) 44 else 52)
+        setPadding(dp(if (compact) 12 else 16), 0, dp(if (compact) 12 else 16), 0)
+        stateListAnimator = null
+        elevation = 0f
+        val fill = when (kind) {
+            ButtonKind.PRIMARY -> cPrimary
+            ButtonKind.SECONDARY -> cSurfaceVariant
+            ButtonKind.DANGER -> Color.TRANSPARENT
         }
+        val shape = rounded(
+            fill, 12,
+            if (kind == ButtonKind.DANGER) cDanger else null,
+        )
+        background = RippleDrawable(
+            ColorStateList.valueOf(
+                if (kind == ButtonKind.PRIMARY) {
+                    0x33FFFFFF
+                } else {
+                    (cPrimary and 0x00FFFFFF) or 0x22000000
+                }
+            ),
+            shape,
+            null,
+        )
+        setTextColor(
+            when (kind) {
+                ButtonKind.PRIMARY -> Color.WHITE
+                ButtonKind.SECONDARY -> cAccentText
+                ButtonKind.DANGER -> cDanger
+            }
+        )
+        layoutParams = LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT,
+        ).apply { topMargin = dp(8) }
+        setOnClickListener { onClick() }
+    }
+
+    /** Full-width action; kind follows the verb so call sites stay terse. */
+    private fun actionButton(text: String, onClick: () -> Unit): Button {
+        val lower = text.lowercase()
+        val kind = when {
+            lower.startsWith("stop") || lower.startsWith("delete") ->
+                ButtonKind.DANGER
+            lower.contains("again") || lower.contains("first ubuntu") ->
+                ButtonKind.SECONDARY
+            lower.startsWith("start") || lower.startsWith("create") ||
+                lower.startsWith("install") || lower.startsWith("save") ||
+                lower.startsWith("serve") || lower.startsWith("run command") ||
+                lower.startsWith("download and install") ||
+                lower.startsWith("upload") -> ButtonKind.PRIMARY
+            else -> ButtonKind.SECONDARY
+        }
+        return styledButton(text, kind, onClick = onClick)
+    }
+
+    private fun compactButton(
+        text: String,
+        kind: ButtonKind = ButtonKind.SECONDARY,
+        onClick: () -> Unit,
+    ): Button = styledButton(text, kind, compact = true, onClick = onClick)
+
+    /** Side-by-side actions, each taking an equal share of the row. */
+    private fun buttonRow(vararg buttons: Button): LinearLayout =
+        LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+            ).apply { topMargin = dp(8) }
+            buttons.forEachIndexed { index, button ->
+                button.layoutParams = LinearLayout.LayoutParams(
+                    0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f,
+                ).apply {
+                    if (index > 0) marginStart = dp(8)
+                }
+                addView(button)
+            }
+        }
+
+    private fun EditText.styled(): EditText = apply {
+        background = rounded(cSurface, 12, cOutline)
+        setPadding(dp(14), dp(12), dp(14), dp(12))
+        setTextColor(cText)
+        setHintTextColor(cMuted)
+        textSize = 15f
+        minHeight = dp(52)
+        layoutParams = LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT,
+        ).apply { topMargin = dp(8); bottomMargin = dp(4) }
+    }
+
+    private fun CheckBox.styled(): CheckBox = apply {
+        setTextColor(cText)
+        textSize = 15f
+        setPadding(0, dp(6), 0, dp(6))
+        buttonTintList = ColorStateList.valueOf(cPrimary)
+    }
 
     private fun requestNotificationPermissionIfNeeded() {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return
@@ -1859,11 +2232,6 @@ class MainActivity : ComponentActivity() {
         const val REQUEST_UPLOAD = 1002
         const val REQUEST_DOWNLOAD = 1003
         const val REQUEST_RESTORE = 1004
-        val COLOR_BACKGROUND: Int = Color.rgb(0xF4, 0xF6, 0xF8)
-        val COLOR_BORDER: Int = Color.rgb(0xDD, 0xE3, 0xEA)
-        val COLOR_TEXT: Int = Color.rgb(0x17, 0x20, 0x2A)
-        val COLOR_MUTED: Int = Color.rgb(0x5B, 0x6B, 0x7B)
-        val COLOR_OK: Int = Color.rgb(0x12, 0x7A, 0x3E)
-        val COLOR_WARNING: Int = Color.rgb(0xB3, 0x47, 0x00)
+        val COLOR_DEEP: Int = Color.rgb(0x0B, 0x3D, 0x2E)
     }
 }

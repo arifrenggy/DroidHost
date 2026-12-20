@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp" android:height="108dp"
+    android:viewportWidth="108" android:viewportHeight="108">
+    <!-- Roof of the home server -->
+    <path android:fillColor="#FFFFFF"
+        android:pathData="M54,18 L88,46 L80,46 L80,84 L28,84 L28,46 L20,46 Z"/>
+    <!-- Server stack inside the house -->
+    <path android:fillColor="#0E7A5F"
+        android:pathData="M38,56 h32 v9 h-32 z M38,69 h32 v9 h-32 z"/>
+    <path android:fillColor="#FFC24B"
+        android:pathData="M43,58.5 m-2,0 a2,2 0 1,0 4,0 a2,2 0 1,0 -4,0 M43,71.5 m-2,0 a2,2 0 1,0 4,0 a2,2 0 1,0 -4,0"/>
+</vector>

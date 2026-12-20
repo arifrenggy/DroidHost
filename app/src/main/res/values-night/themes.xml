@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Theme.DroidHost" parent="android:Theme.Material.NoActionBar">
+        <item name="android:windowLightStatusBar">false</item>
+        <item name="android:statusBarColor">#0C1512</item>
+        <item name="android:navigationBarColor">#15231D</item>
+        <item name="android:windowBackground">#0C1512</item>
+        <item name="android:colorAccent">#4CC29A</item>
+    </style>
+</resources>
