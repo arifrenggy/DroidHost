@@ -36,6 +36,9 @@ import java.util.concurrent.Executors
 class MainActivity : ComponentActivity() {
 
     private val executor = Executors.newSingleThreadExecutor()
+    private val pages = mutableMapOf<String, LinearLayout>()
+    private val navButtons = mutableMapOf<String, Button>()
+    private var currentPage = "Dashboard"
 
     private lateinit var deviceBody: TextView
     private lateinit var batteryWarning: TextView
@@ -89,15 +92,38 @@ class MainActivity : ComponentActivity() {
         }
 
         root.addView(header())
-        root.addView(deviceCard())
-        root.addView(coreCard())
-        root.addView(serviceCard())
-        root.addView(prootCard())
-        root.addView(ubuntuCard())
-        root.addView(webCard())
-        root.addView(sitesCard())
-        root.addView(terminalCard())
-        root.addView(detailsCard())
+        root.addView(navBar())
+        // Professional multi-page layout. Stage 0 debug cards
+        // (PRoot probe, test service, technical details, Rust core)
+        // live only under Settings > Diagnostics.
+        addPage(root, "Dashboard") {
+            addView(deviceCard())
+            addView(webCard())
+        }
+        addPage(root, "Websites") {
+            addView(sitesCard())
+            addView(appsCard())
+        }
+        addPage(root, "Terminal") { addView(terminalCard()) }
+        addPage(root, "Files") { addView(filesCard()) }
+        addPage(root, "Databases") { addView(databasesCard()) }
+        addPage(root, "Network") { addView(networkCard()) }
+        addPage(root, "Settings") {
+            addView(ubuntuCard())
+            addView(backupCard())
+            addView(settingsCard())
+            addView(card("Diagnostics") {
+                addView(bodyText(
+                    "Technical checks for troubleshooting. Normal use " +
+                        "does not need this section."
+                ))
+            })
+            addView(coreCard())
+            addView(serviceCard())
+            addView(prootCard())
+            addView(detailsCard())
+        }
+        showPage("Dashboard")
 
         setContentView(ScrollView(this).apply {
             setBackgroundColor(COLOR_BACKGROUND)
@@ -105,6 +131,102 @@ class MainActivity : ComponentActivity() {
         })
         refresh()
         runProotProbe()
+        firstRunSetupIfNeeded()
+    }
+
+    private fun addPage(
+        root: LinearLayout,
+        name: String,
+        content: LinearLayout.() -> Unit,
+    ) {
+        val page = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            visibility = View.GONE
+        }
+        page.content()
+        pages[name] = page
+        root.addView(page)
+    }
+
+    private fun navBar(): View {
+        val bar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+        }
+        listOf(
+            "Dashboard", "Websites", "Terminal", "Files",
+            "Databases", "Network", "Settings",
+        ).forEach { name ->
+            val button = Button(this).apply {
+                text = name
+                isAllCaps = false
+                textSize = 12f
+                setOnClickListener { showPage(name) }
+            }
+            navButtons[name] = button
+            bar.addView(button)
+        }
+        return android.widget.HorizontalScrollView(this).apply {
+            isHorizontalScrollBarEnabled = false
+            addView(bar)
+        }
+    }
+
+    private fun showPage(name: String) {
+        currentPage = name
+        pages.forEach { (pageName, page) ->
+            page.visibility = if (pageName == name) View.VISIBLE else View.GONE
+        }
+        navButtons.forEach { (pageName, button) ->
+            button.setTextColor(
+                if (pageName == name) COLOR_OK else COLOR_MUTED
+            )
+            button.typeface = if (pageName == name) {
+                Typeface.DEFAULT_BOLD
+            } else {
+                Typeface.DEFAULT
+            }
+        }
+        if (name == "Files") refreshFiles()
+        if (name == "Websites") refreshSites()
+    }
+
+    /**
+     * First open: ask only for permissions DroidHost genuinely needs,
+     * each with a plain reason. Storage uses the system file picker,
+     * so no broad storage permission is requested.
+     */
+    private fun firstRunSetupIfNeeded() {
+        val prefs = getSharedPreferences("droidhost_setup", MODE_PRIVATE)
+        if (prefs.getBoolean("setup_done", false)) return
+        AlertDialog.Builder(this)
+            .setTitle("Welcome to DroidHost")
+            .setMessage(
+                "DroidHost turns this phone into a home server.\n\n" +
+                    "• Notifications: shows that your server is running, " +
+                    "with a Stop button.\n" +
+                    "• Battery: Android must not kill your server while " +
+                    "the screen is off, so DroidHost asks to ignore " +
+                    "battery optimization.\n" +
+                    "• Files: picked through the system file picker " +
+                    "only when you upload or download; no broad storage " +
+                    "access is requested.\n" +
+                    "• On Xiaomi phones, also allow Autostart for " +
+                    "DroidHost in system settings so the server can " +
+                    "recover after a restart."
+            )
+            .setPositiveButton("Set up permissions") { _, _ ->
+                prefs.edit().putBoolean("setup_done", true).apply()
+                requestNotificationPermissionIfNeeded()
+                val intent = Intent(
+                    Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                    Uri.parse("package:$packageName"),
+                )
+                runCatching { startActivity(intent) }
+            }
+            .setNegativeButton("Later") { _, _ ->
+                prefs.edit().putBoolean("setup_done", true).apply()
+            }
+            .show()
     }
 
     override fun onResume() {
@@ -138,7 +260,7 @@ class MainActivity : ComponentActivity() {
             setTextColor(COLOR_TEXT)
         })
         addView(TextView(context).apply {
-            text = "Stage 0 test dashboard — Ubuntu and local web proof"
+            text = "Home server on your Android phone"
             textSize = 14f
             setTextColor(COLOR_MUTED)
         })
@@ -448,6 +570,81 @@ class MainActivity : ComponentActivity() {
                 terminalProcess = null
             }
         }.apply { isDaemon = true; start() }
+    }
+
+
+    // -- Pages filled by later MVP slices (honest empty states) ------
+
+    private fun appsCard(): View = card("Apps (PHP, Node.js, Python)") {
+        addView(bodyText("No apps yet."))
+    }
+
+    private fun filesCard(): View = card("Files") {
+        addView(bodyText("Ubuntu files will appear here."))
+    }
+
+    private fun refreshFiles() { /* filled by file manager slice */ }
+
+    private fun databasesCard(): View = card("Databases") {
+        addView(bodyText("No databases yet."))
+    }
+
+    private fun networkCard(): View = card("Network") {
+        addView(bodyText(
+            "Local network only by default. Tunnel, port forwarding, " +
+                "and SSH controls live here."
+        ))
+    }
+
+    private fun backupCard(): View = card("Backup") {
+        addView(bodyText("Local backup and restore live here."))
+    }
+
+    private fun settingsCard(): View = card("Settings") {
+        val prefs = getSharedPreferences("droidhost_settings", MODE_PRIVATE)
+        addView(CheckBox(context).apply {
+            text = "Start server automatically after phone restart"
+            isChecked = ServerState.isAutostartEnabled(this@MainActivity)
+            setOnCheckedChangeListener { _, checked ->
+                ServerState.setAutostartEnabled(this@MainActivity, checked)
+            }
+        })
+        addView(CheckBox(context).apply {
+            text = "Send crash reports (optional, asks first, " +
+                "never includes your files or domains)"
+            isChecked = prefs.getBoolean("crash_reports", false)
+            setOnCheckedChangeListener { _, checked ->
+                prefs.edit().putBoolean("crash_reports", checked).apply()
+            }
+        })
+        addView(bodyText(
+            "Updates are manual: DroidHost never installs an update " +
+                "without your approval. Check the project page for " +
+                "new versions and back up before updating."
+        ))
+        addView(actionButton("Check for updates") {
+            startActivity(
+                Intent(
+                    Intent.ACTION_VIEW,
+                    Uri.parse("https://github.com/arifrenggy/DroidHost/releases"),
+                )
+            )
+        })
+        addView(actionButton("Bahasa Indonesia / English") {
+            val indonesian = !prefs.getBoolean("indonesian", false)
+            prefs.edit().putBoolean("indonesian", indonesian).apply()
+            AlertDialog.Builder(this@MainActivity)
+                .setMessage(
+                    if (indonesian) {
+                        "Bahasa Indonesia dipilih. Terjemahan antarmuka " +
+                            "diterapkan bertahap; teks teknis tetap Inggris."
+                    } else {
+                        "English selected."
+                    }
+                )
+                .setPositiveButton("OK", null)
+                .show()
+        })
     }
 
     private fun detailsCard(): View = card("Details") {

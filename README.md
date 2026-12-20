@@ -1,3 +1,5 @@
+<p align="center"><img src="docs/assets/logo.svg" width="96" alt="DroidHost logo"></p>
+
 # DroidHost
 
 Turn an old Android phone into a free, open-source home server with
