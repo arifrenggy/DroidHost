@@ -157,7 +157,15 @@ object ProjectConfig {
             services.put(
                 JSONObject().put("name", app.name).put("type", app.type)
                     .put("port", app.port).put("command", app.command)
-                    .put("env", app.env).put("database", app.database)
+                    // Sealed values never leave the phone.
+                    .put(
+                        "env",
+                        Variables.stripSealed(
+                            app.env,
+                            Variables.sealedKeys(context, app.name),
+                        ),
+                    )
+                    .put("database", app.database)
                     .put("domain", app.domain)
                     .put("autoStart", app.autoStart)
                     .put("environment", app.environment)
