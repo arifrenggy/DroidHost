@@ -13,7 +13,7 @@
   <img src="https://img.shields.io/badge/license-GPL--3.0-0E7A5F" alt="License: GPL-3.0">
   <img src="https://img.shields.io/badge/Android-8.0%2B-0B3D2E" alt="Android 8.0 or newer">
   <img src="https://img.shields.io/badge/architecture-ARM64-0B3D2E" alt="ARM64">
-  <img src="https://img.shields.io/badge/version-0.6.0--mvp-FFC24B" alt="Version 0.6.0-mvp">
+  <img src="https://img.shields.io/badge/version-0.7.0--mvp-FFC24B" alt="Version 0.7.0-mvp">
 </p>
 
 **Railway experience, but on your own Android phone.** Projects made
@@ -36,7 +36,7 @@ paid tier.
 
 ## Status
 
-Version **0.6.0-mvp** is a Railway-quality UI/feature pass on top of the ServerSaku-inspired ops experience (clean-room adaptation of public behavior; original DroidHost code and branding — see `docs/RAILWAY-GAP.md` for the gap analysis and what was honestly left out). It follows Railway's hierarchy on a phone:
+Version **0.7.0-mvp** is a live-Railway-dashboard UI/feature pass (read-only study of Arif's own account, clean-room) on top of the ServerSaku-inspired ops experience (clean-room adaptation of public behavior; original DroidHost code and branding — see `docs/RAILWAY-LIVE-GAP.md` for the gap analysis and what was honestly left out). It follows Railway's hierarchy on a phone:
 bottom navigation is top-level only — **Projects** (workspace),
 **Canvas** (production environment, service tiles linked to their
 databases, ＋ New), **Terminal**, **Database**, **Pengaturan** — and

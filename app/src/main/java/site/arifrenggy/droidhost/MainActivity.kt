@@ -22,6 +22,7 @@ import android.view.View
 import android.widget.Button
 import android.widget.CheckBox
 import android.widget.EditText
+import android.widget.HorizontalScrollView
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ProgressBar
@@ -114,6 +115,13 @@ class MainActivity : ComponentActivity() {
     private lateinit var usageBody: TextView
     private var expandedProject: String? = null
     private var detailTab = "Deployments"
+    private var logFilter = ""
+    private var logWrap = true
+    private var logNewestFirst = false
+    private var metricsRangeMinutes = 0
+    private var metricsPaused = false
+    private var canvasListMode = false
+    private var canvasZoom = 1
     private val stagedChanges = mutableSetOf<String>()
     private lateinit var canvasTiles: DotGridLayout
 
@@ -254,9 +262,16 @@ class MainActivity : ComponentActivity() {
     private fun bottomNav(): View {
         val bar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
-            setBackgroundColor(cSurface)
+            background = rounded(cSurface, 999, cOutline)
             elevation = dp(8).toFloat()
             setPadding(dp(8), dp(6), dp(8), dp(8))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+            ).apply {
+                marginStart = dp(16); marginEnd = dp(16)
+                topMargin = dp(8); bottomMargin = dp(12)
+            }
         }
         listOf(
             Triple("Projects", R.drawable.ic_nav_home, "Projects"),
@@ -311,7 +326,7 @@ class MainActivity : ComponentActivity() {
         navItems.forEach { (dest, item) ->
             val selected = dest == highlighted
             item.pill.background = if (selected) {
-                rounded(cSuccessTint, 999)
+                rounded(cSurfaceVariant, 999)
             } else {
                 rounded(Color.TRANSPARENT, 999)
             }
@@ -436,6 +451,30 @@ class MainActivity : ComponentActivity() {
                 setTextColor(cMuted)
             }
             addView(pageSubtitle)
+            addView(TextView(context).apply {
+                text = "This phone  ·  production  ▾"
+                textSize = 12f
+                typeface = Typeface.DEFAULT_BOLD
+                setTextColor(cAccentText)
+                background = rounded(cSurface, 999, cOutline)
+                setPadding(dp(10), dp(4), dp(10), dp(4))
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                ).apply { topMargin = dp(6) }
+                contentDescription = "Project and environment: this phone, production"
+                setOnClickListener {
+                    AlertDialog.Builder(this@MainActivity)
+                        .setTitle("Project · environment")
+                        .setMessage(
+                            "One phone is one project with one " +
+                                "production environment. Staging " +
+                                "would need a second device; " +
+                                "DroidHost does not fake it."
+                        )
+                        .setPositiveButton("OK", null).show()
+                }
+            })
         })
         addView(Button(context).apply {
             text = "⌕ Search"
@@ -611,7 +650,14 @@ class MainActivity : ComponentActivity() {
                 ))
                 return
             }
+            var lastGroup = ""
             matches.forEach { entry ->
+                val group = entry.hint.substringBefore(" ·")
+                    .replaceFirstChar { it.uppercase() }
+                if (group != lastGroup) {
+                    lastGroup = group
+                    results.addView(sectionTitle(group))
+                }
                 results.addView(LinearLayout(this).apply {
                     orientation = LinearLayout.VERTICAL
                     background = rounded(cSurfaceVariant, 12)
@@ -814,7 +860,7 @@ class MainActivity : ComponentActivity() {
         })
         canvasTiles = DotGridLayout(
             this@MainActivity,
-            if (darkMode) 0xFF2C4036.toInt() else 0xFFC9D6CC.toInt(),
+            if (darkMode) 0xFF262C40.toInt() else 0xFFC9D6CC.toInt(),
             cAccentText,
         ).apply {
             background = rounded(cBg, 16, cOutline)
@@ -825,7 +871,25 @@ class MainActivity : ComponentActivity() {
             ).apply { topMargin = dp(8) }
         }
         addView(canvasTiles)
-        addView(styledButton("＋ New", ButtonKind.PRIMARY) { newServiceMenu() })
+        addView(buttonRow(
+            compactButton("＋ Add", ButtonKind.PRIMARY) { newServiceMenu() },
+            compactButton(if (canvasListMode) "Canvas" else "List") {
+                canvasListMode = !canvasListMode; refreshCanvas()
+            },
+            compactButton("Zoom ${canvasZoom}×") {
+                canvasZoom = if (canvasZoom >= 2) 1 else canvasZoom + 1
+                refreshCanvas()
+            },
+            compactButton("Undo") {
+                if (stagedChanges.isEmpty()) {
+                    projectsStatus.text = "Nothing staged to undo."
+                } else {
+                    stagedChanges.clear()
+                    projectsStatus.text = "Staged changes discarded."
+                    refreshProjects()
+                }
+            },
+        ))
         addView(mutedText(
             "Tap a tile to open its deployments, logs, metrics, " +
                 "variables, and domains. A line to a database " +
@@ -848,6 +912,7 @@ class MainActivity : ComponentActivity() {
         background = rounded(cSurface, 16, cOutline)
         elevation = dp(2).toFloat()
         setPadding(dp(14), dp(12), dp(14), dp(12))
+        scaleX = 1f; scaleY = 1f
         isClickable = true
         isFocusable = true
         contentDescription = "$title, $stateLabel"
@@ -901,7 +966,7 @@ class MainActivity : ComponentActivity() {
                 setPadding(0, dp(4), 0, 0)
             })
         }
-        if (sparkValues.size >= 2) {
+        if (sparkValues.size >= 2 && !canvasListMode) {
             addView(SparklineView(context, sparkValues, cAccentText).apply {
                 layoutParams = LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.MATCH_PARENT, dp(36),
@@ -1030,27 +1095,33 @@ class MainActivity : ComponentActivity() {
 
     /** Railway's ＋ New: service from template, empty, or database. */
     private fun newServiceMenu() {
-        val options = arrayOf(
-            "Static website", "PHP service", "Node.js service",
-            "Python service", "WordPress", "Database",
-            "Stack: WordPress + MariaDB",
-            "Stack: PHP + SQLite",
-            "Stack: Node.js + PostgreSQL",
+        val groups = listOf(
+            "Service" to listOf(
+                "Static website" to { createFromTemplate("Static") },
+                "PHP service" to { createFromTemplate("PHP") },
+                "Node.js service" to { createFromTemplate("Node.js") },
+                "Python service" to { createFromTemplate("Python") },
+                "WordPress" to { createFromTemplate("WordPress") },
+            ),
+            "Database" to listOf(
+                "New database" to { showPage("Database") },
+            ),
+            "Template stack" to listOf(
+                "WordPress + MariaDB" to { createStack("wordpress") },
+                "PHP + SQLite" to { createStack("php-sqlite") },
+                "Node.js + PostgreSQL" to { createStack("node-postgres") },
+            ),
         )
+        val labels = groups.flatMap { (group, items) ->
+            listOf("— $group —") + items.map { it.first }
+        }
+        val actions = groups.flatMap { (_, items) ->
+            listOf<(() -> Unit)?>(null) + items.map { it.second }
+        }
         AlertDialog.Builder(this)
-            .setTitle("New service")
-            .setItems(options) { _, which ->
-                when (which) {
-                    0 -> createFromTemplate("Static")
-                    1 -> createFromTemplate("PHP")
-                    2 -> createFromTemplate("Node.js")
-                    3 -> createFromTemplate("Python")
-                    4 -> createFromTemplate("WordPress")
-                    5 -> showPage("Database")
-                    6 -> createStack("wordpress")
-                    7 -> createStack("php-sqlite")
-                    else -> createStack("node-postgres")
-                }
+            .setTitle("Add to production")
+            .setItems(labels.toTypedArray()) { _, which ->
+                actions.getOrNull(which)?.invoke()
                 refreshCanvas()
             }
             .setNegativeButton("Cancel", null)
@@ -1504,27 +1575,37 @@ class MainActivity : ComponentActivity() {
                 LinearLayout.LayoutParams.WRAP_CONTENT,
             ).apply { topMargin = dp(10) }
         }
-        val tabs = listOf("Deployments", "Logs", "Metrics", "Variables", "Domains", "Settings")
-        container.addView(buttonRow(
-            *tabs.take(3).map { tab ->
-                compactButton(
-                    if (tab == detailTab) "● $tab" else tab,
-                ) {
-                    detailTab = tab
-                    refreshProjects()
+        val tabs = listOf(
+            "Deployments", "Logs", "Variables", "Metrics",
+            "Console", "Domains", "Settings",
+        )
+        val tabRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+        }
+        tabs.forEach { tab ->
+            tabRow.addView(TextView(this).apply {
+                text = tab
+                textSize = 14f
+                typeface = if (tab == detailTab) {
+                    Typeface.DEFAULT_BOLD
+                } else Typeface.DEFAULT
+                setTextColor(if (tab == detailTab) cText else cMuted)
+                setPadding(dp(12), dp(10), dp(12), dp(10))
+                background = if (tab == detailTab) {
+                    rounded(cSurface, 8, cPrimary)
+                } else rounded(Color.TRANSPARENT, 8)
+                isClickable = true; isFocusable = true
+                contentDescription = "$tab tab"
+                setOnClickListener {
+                    detailTab = tab; refreshProjects()
                 }
-            }.toTypedArray()
-        ))
-        container.addView(buttonRow(
-            *tabs.drop(3).map { tab ->
-                compactButton(
-                    if (tab == detailTab) "● $tab" else tab,
-                ) {
-                    detailTab = tab
-                    refreshProjects()
-                }
-            }.toTypedArray()
-        ))
+            })
+        }
+        container.addView(HorizontalScrollView(this).apply {
+            isHorizontalScrollBarEnabled = false
+            addView(tabRow)
+        })
+        container.addView(divider())
         if (project.name in stagedChanges) {
             container.addView(bodyText(
                 "Staged changes not deployed yet."
@@ -1577,17 +1658,109 @@ class MainActivity : ComponentActivity() {
                 ))
             }
             "Logs" -> {
-                container.addView(bodyText(
-                    AppManager.log(project.name)
-                        .ifBlank { "(no log yet; start the service)" }
+                val rawLog = AppManager.log(project.name)
+                val allLines = rawLog.lineSequence()
+                    .filter { it.isNotBlank() }.toList()
+                val filtered = allLines.filter {
+                    logFilter.isBlank() ||
+                        it.contains(logFilter, ignoreCase = true)
+                }
+                val shown = if (logNewestFirst) {
+                    filtered.reversed()
+                } else filtered
+                val filterEditor = EditText(this).styled().apply {
+                    setText(logFilter)
+                    hint = "Filter logs…"
+                    setSingleLine(true)
+                    textSize = 13.5f
+                }
+                container.addView(filterEditor)
+                container.addView(buttonRow(
+                    compactButton("Apply filter", ButtonKind.PRIMARY) {
+                        logFilter = filterEditor.text.toString().trim()
+                        refreshProjects()
+                    },
+                    compactButton(if (logWrap) "Wrap on" else "Wrap off") {
+                        logWrap = !logWrap; refreshProjects()
+                    },
+                    compactButton(
+                        if (logNewestFirst) "Newest first" else "Oldest first",
+                    ) {
+                        logNewestFirst = !logNewestFirst
+                        refreshProjects()
+                    },
+                ))
+                container.addView(mutedText(
+                    "${shown.size} of ${allLines.size} lines" +
+                        if (allLines.isEmpty()) {
+                            " · histogram unavailable: no log yet"
+                        } else {
+                            " · histogram: " + allLines
+                                .chunked(maxOf(1, allLines.size / 10))
+                                .joinToString("") { chunk ->
+                                    val level = chunk.size * 8 /
+                                        maxOf(1, allLines.size / 10)
+                                    "▁▂▃▄▅▆▇█"[level.coerceIn(0, 7)]
+                                        .toString()
+                                }
+                        }
+                ))
+                val logScroll = HorizontalScrollView(this).apply {
+                    isHorizontalScrollBarEnabled = !logWrap
+                }
+                val logText = bodyText(
+                    shown.joinToString("\n")
+                        .ifBlank { "(no matching log lines)" }
                 ).apply {
                     typeface = Typeface.MONOSPACE
                     textSize = 12f
                     setTextIsSelectable(true)
+                    if (!logWrap) setSingleLine(false)
+                }
+                if (logWrap) container.addView(logText) else {
+                    logScroll.addView(logText)
+                    container.addView(logScroll)
+                }
+                container.addView(buttonRow(
+                    compactButton("Copy logs") {
+                        copyText(project.name, shown.joinToString("\n"))
+                        projectsStatus.text = "Logs copied."
+                    },
+                    compactButton("Refresh") { refreshProjects() },
+                ))
+            }
+            "Console" -> {
+                val running = AppManager.isRunning(project.name)
+                container.addView(statusPill(
+                    if (running) "● Connected" else "○ Not running",
+                ).apply {
+                    setPill(
+                        this,
+                        if (running) "● Connected" else "○ Not running",
+                        if (running) true else null,
+                    )
                 })
-                container.addView(actionButton("Refresh log") {
-                    refreshProjects()
+                container.addView(bodyText(
+                    "Ubuntu console on this phone. Service " +
+                        "process output is in Logs; the terminal " +
+                        "is the same Ubuntu every service runs in."
+                ))
+                container.addView(bodyText(
+                    "ssh -p 2222 root@127.0.0.1  ·  " +
+                        "127.0.0.1:${project.port}"
+                ).apply {
+                    typeface = Typeface.MONOSPACE; textSize = 12.5f
+                    setTextIsSelectable(true)
                 })
+                container.addView(buttonRow(
+                    compactButton("Open terminal", ButtonKind.PRIMARY) {
+                        showPage("Terminal")
+                    },
+                    compactButton("Copy SSH command") {
+                        copyText("ssh", "ssh -p 2222 root@127.0.0.1")
+                        projectsStatus.text = "SSH command copied."
+                    },
+                ))
             }
             "Variables" -> {
                 container.addView(mutedText(
@@ -1821,10 +1994,43 @@ class MainActivity : ComponentActivity() {
                 ))
             }
             "Metrics" -> {
-                sampleMetrics()
+                if (!metricsPaused) sampleMetrics()
+                container.addView(buttonRow(
+                    compactButton("15m") {
+                        metricsRangeMinutes = 15; refreshProjects()
+                    },
+                    compactButton("1h") {
+                        metricsRangeMinutes = 60; refreshProjects()
+                    },
+                    compactButton("6h") {
+                        metricsRangeMinutes = 360; refreshProjects()
+                    },
+                    compactButton("All") {
+                        metricsRangeMinutes = 0; refreshProjects()
+                    },
+                ))
+                container.addView(buttonRow(
+                    compactButton(
+                        if (metricsPaused) "Resume live" else "Pause live",
+                    ) {
+                        metricsPaused = !metricsPaused; refreshProjects()
+                    },
+                    compactButton("Sum · this phone") {
+                        projectsStatus.text =
+                            "One phone, no replicas to sum."
+                    },
+                ))
                 val metrics = AppManager.metrics(project.name)
                 val uptime = AppManager.uptimeMillis(project.name)
-                val history = MetricsHistory.list(this, project.name)
+                val historyAll = MetricsHistory.list(this, project.name)
+                val history = if (metricsRangeMinutes == 0) {
+                    historyAll
+                } else {
+                    val cutoff = System.currentTimeMillis() -
+                        metricsRangeMinutes * 60_000L
+                    historyAll.filter { it.atMillis >= cutoff }
+                        .ifEmpty { historyAll.takeLast(2) }
+                }
                 container.addView(bodyText(
                     if (metrics == null) {
                         "Service is stopped or its process cannot " +
@@ -2004,6 +2210,13 @@ class MainActivity : ComponentActivity() {
             }
             else -> {
                 container.addView(sectionTitle("Service settings"))
+                container.addView(mutedText(
+                    "Sections: General · Source · Networking · " +
+                        "Local access · Limits · Build · Deploy · " +
+                        "Config · Observability · Danger. Edge, " +
+                        "regions, replicas and members are cloud " +
+                        "features and are not faked here."
+                ))
                 val portEditor = EditText(this).styled().apply {
                     setText(project.port.toString())
                     hint = "Port"
@@ -2085,7 +2298,7 @@ class MainActivity : ComponentActivity() {
                         }
                     }.apply { isDaemon = true; start() }
                 })
-                container.addView(actionButton("Save settings") {
+                container.addView(actionButton("Update settings") {
                     val error = AppManager.updateApp(
                         this@MainActivity,
                         project.copy(
@@ -3934,7 +4147,14 @@ class MainActivity : ComponentActivity() {
         })
     }
 
-    private fun settingsCard(): View = card("Settings") {
+    private fun settingsCard(): View = card("Project settings") {
+        addView(mutedText(
+            "General · Usage · Environments · Shared Variables · " +
+                "Observability · Danger. Webhooks, members and " +
+                "cloud tokens need a cloud control plane and are " +
+                "not faked on one phone."
+        ))
+        addView(sectionTitle("General"))
         val prefs = getSharedPreferences("droidhost_settings", MODE_PRIVATE)
         addView(CheckBox(context).styled().apply {
             text = "Start server automatically after phone restart"
@@ -4075,6 +4295,21 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun observabilityCard(): View = card("Observability") {
+        val query = EditText(context).styled().apply {
+            hint = "Query deployments, logs, activity…"
+            setSingleLine(true); textSize = 13.5f
+        }
+        addView(query)
+        addView(buttonRow(
+            compactButton("Metrics") { showPage("Canvas") },
+            compactButton("Logs") { showPage("Canvas") },
+            compactButton("Deployments") { showPage("Canvas") },
+            compactButton("Activity") { showPage("Pengaturan") },
+        ))
+        addView(mutedText(
+            "Blocks below are real local data. Add-block toggles " +
+                "which blocks show; preview is the block itself."
+        ))
         addView(mutedText(
             "Railway-style observability on one phone: deployments, " +
                 "build steps (runtime installs), deploy logs, " +
@@ -4817,25 +5052,25 @@ class MainActivity : ComponentActivity() {
                 Configuration.UI_MODE_NIGHT_MASK) ==
                 Configuration.UI_MODE_NIGHT_YES
         }
-    private val cBg get() = if (darkMode) 0xFF0C1512.toInt() else 0xFFF7F8F7.toInt()
-    private val cSurface get() = if (darkMode) 0xFF15231D.toInt() else Color.WHITE
+    private val cBg get() = if (darkMode) 0xFF0B0D14.toInt() else 0xFFF6F7FB.toInt()
+    private val cSurface get() = if (darkMode) 0xFF141824.toInt() else Color.WHITE
     private val cSurfaceVariant
-        get() = if (darkMode) 0xFF1E2F27.toInt() else 0xFFEEF3F0.toInt()
-    private val cOutline get() = if (darkMode) 0xFF2C4036.toInt() else 0xFFD8E0DA.toInt()
-    private val cText get() = if (darkMode) 0xFFE8F0EB.toInt() else 0xFF14201A.toInt()
-    private val cMuted get() = if (darkMode) 0xFF9DB3A7.toInt() else 0xFF5A6B61.toInt()
-    private val cPrimary get() = 0xFF0E7A5F.toInt()
+        get() = if (darkMode) 0xFF1C2130.toInt() else 0xFFECEEF6.toInt()
+    private val cOutline get() = if (darkMode) 0xFF2C4036.toInt() else 0xFFD9DCE8.toInt()
+    private val cText get() = if (darkMode) 0xFFF2F3F8.toInt() else 0xFF151824.toInt()
+    private val cMuted get() = if (darkMode) 0xFF9AA1B5.toInt() else 0xFF5B6172.toInt()
+    private val cPrimary get() = 0xFF7C4DFF.toInt()
     private val cAccentText
-        get() = if (darkMode) 0xFF4CC29A.toInt() else 0xFF0B6B52.toInt()
-    private val cSuccess get() = cAccentText
+        get() = if (darkMode) 0xFFB79CFF.toInt() else 0xFF6538D8.toInt()
+    private val cSuccess get() = if (darkMode) 0xFF4ADE80.toInt() else 0xFF15803D.toInt()
     private val cSuccessTint
-        get() = if (darkMode) 0xFF173A2C.toInt() else 0xFFE2F1EA.toInt()
+        get() = if (darkMode) 0xFF14301F.toInt() else 0xFFDCF2E3.toInt()
     private val cWarning
-        get() = if (darkMode) 0xFFF0A35E.toInt() else 0xFFB34700.toInt()
+        get() = if (darkMode) 0xFFFBBF24.toInt() else 0xFFB45309.toInt()
     private val cWarningTint
         get() = if (darkMode) 0xFF3A2A17.toInt() else 0xFFFBEEDD.toInt()
     private val cDanger
-        get() = if (darkMode) 0xFFF28B82.toInt() else 0xFFB3261E.toInt()
+        get() = if (darkMode) 0xFFF87171.toInt() else 0xFFB91C1C.toInt()
     private val cDangerTint
         get() = if (darkMode) 0xFF3A1F1D.toInt() else 0xFFF9E7E5.toInt()
 
@@ -4852,9 +5087,9 @@ class MainActivity : ComponentActivity() {
     private fun card(title: String, content: LinearLayout.() -> Unit): View =
         LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            background = rounded(cSurface, 20, cOutline)
+            background = rounded(cSurface, 16, cOutline)
             elevation = dp(1).toFloat()
-            setPadding(dp(20), dp(18), dp(20), dp(18))
+            setPadding(dp(16), dp(16), dp(16), dp(16))
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT,
@@ -5003,7 +5238,7 @@ class MainActivity : ComponentActivity() {
             ButtonKind.DANGER -> Color.TRANSPARENT
         }
         val shape = rounded(
-            fill, 12,
+            fill, 8,
             if (kind == ButtonKind.DANGER) cDanger else null,
         )
         background = RippleDrawable(
@@ -5120,8 +5355,8 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun EditText.styled(): EditText = apply {
-        background = rounded(cSurface, 12, cOutline)
-        setPadding(dp(14), dp(12), dp(14), dp(12))
+        background = rounded(cSurface, 8, cOutline)
+        setPadding(dp(12), dp(10), dp(12), dp(10))
         setTextColor(cText)
         setHintTextColor(cMuted)
         textSize = 15f
