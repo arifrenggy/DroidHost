@@ -97,6 +97,8 @@ make -C "$PROOT_DIR/src" clean >/dev/null 2>&1 || true
 make -C "$PROOT_DIR/src" \
     CC="$CC" \
     STRIP="$STRIP" \
+    OBJCOPY="$TOOLCHAIN/llvm-objcopy" \
+    OBJDUMP="$TOOLCHAIN/llvm-objdump" \
     CPPFLAGS="-D_FILE_OFFSET_BITS=64 -D_GNU_SOURCE -I. -I$PROOT_DIR/src -DARG_MAX=131072 -DVERSION=\\\"${PROOT_VERSION}\\\" -I$TALLOC_DIR" \
     CFLAGS="-Wall -Wextra -O2 -Wno-implicit-function-declaration -Wno-int-conversion" \
     LDFLAGS="-L$WORK -ltalloc -Wl,-z,noexecstack" \
