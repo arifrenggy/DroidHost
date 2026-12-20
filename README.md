@@ -12,41 +12,57 @@ network, through a tunnel, or through port forwarding. Everything is
 free; the project is funded by donations only, with no locked
 features.
 
-## Status: MVP build (feature-complete pass, on-device testing pending)
+## Status: MVP build, on-device testing pending
 
-DroidHost now contains the full MVP feature set: dashboard,
-static websites, PHP/WordPress/Node.js/Python/manual apps, Ubuntu
-terminal, file manager, SQLite/MariaDB/PostgreSQL, LAN + Cloudflare
-Tunnel + port-forwarding guidance, SSH key login, local
-backup/restore, supervisor with auto-restart and boot recovery.
-Ubuntu ARM64 runs through PRoot without root. Full on-device
-testing of every feature is the next step.
-and after a restart?
+Version 0.2.0-mvp contains the first full feature pass. PRoot,
+Ubuntu 24.04.5 ARM64, and the local web server have already run on a
+Redmi 12C. The newer features below are built and pass GitHub
+Actions, but they still need testing on a real phone before anyone
+should call them stable.
 
-What exists now:
+What is in the app:
 
-- Android app shell (Kotlin): device info screen (model, Android/API,
-  ABI, RAM, storage, battery and temperature when available,
-  battery-optimization status).
-- Foreground service skeleton with notification and Stop action,
-  plus a boot receiver for autostart after restart. It does not serve
-  any website yet and opens nothing to the internet.
-- Rust core library (`rust/droidhost-core`) compiled for arm64-v8a
-  and called from Kotlin over a small JNI boundary (version and
-  health check). Supervisor, rootfs, process, and log logic will
-  live in Rust; Kotlin owns UI, notifications, permissions, and
-  Android lifecycle.
-- PRoot probe: PRoot and its loader are built from pinned,
-  checksum-verified source in GitHub Actions
-  (`scripts/build-proot-android.sh`) and bundled as
-  `libproot.so` / `libproot-loader.so`. The dashboard runs
-  `proot --version` from the native library directory and shows the
-  result. License audit: [docs/PROOT-AUDIT.md](docs/PROOT-AUDIT.md),
-  notices: [docs/THIRD-PARTY.md](docs/THIRD-PARTY.md).
+- Seven pages: Dashboard, Websites, Terminal, Files, Databases,
+  Network, and Settings. First launch asks only for the permissions
+  the server needs, and explains each one.
+- Static websites, plus PHP, WordPress, Node.js, Python, and manual
+  HTTP apps. Runtimes install on demand inside Ubuntu; each app gets
+  its own folder, port, environment variables, start command, and log.
+- An Ubuntu terminal and a file manager for the Ubuntu filesystem,
+  with upload, download, rename, delete, and ZIP extraction.
+- SQLite, MariaDB, and PostgreSQL management, including database and
+  user creation and SQL import/export. MariaDB and PostgreSQL can be
+  heavy on low-end phones.
+- LAN addresses, public-IP and CGNAT checks, port-forwarding and
+  DDNS guidance, Cloudflare Tunnel with the user's own token, and
+  SSH key login on port 2222 over the local network.
+- A supervisor that checks the web server every 45 seconds, restarts
+  it a limited number of times after an unexpected death, keeps a
+  persistent log, and restores it after a phone restart only when it
+  was running before. A server the user stopped on purpose stays off.
+- Local ZIP backup and restore for websites, apps, and database
+  exports.
 
-What does not exist yet: Ubuntu rootfs download/extraction, web
-server, websites, databases, terminal/SSH, tunnel, backup, and
-monitoring. Those follow the Stage 0 proof sequence.
+Known limits in this build:
+
+- WordPress setup is guided, not one-click, because it needs a
+  database first.
+- PHP, Node.js, Python, and manual apps are not supervised yet the
+  way the main web server is; they stop if Android kills the app.
+- The Indonesian translation covers the toggle and explanations;
+  most of the interface is still in English.
+- Android can still kill background processes on some phones.
+  DroidHost reports what happened instead of promising it never will.
+
+Kotlin owns the interface, foreground service, notifications,
+permissions, and boot recovery. The Rust core in
+`rust/droidhost-core` holds supervisor policy, rootfs, process, and
+log logic. PRoot and its loader are built from pinned,
+checksum-verified source in GitHub Actions
+(`scripts/build-proot-android.sh`) and bundled as `libproot.so` and
+`libproot-loader.so`. License audit:
+[docs/PROOT-AUDIT.md](docs/PROOT-AUDIT.md), notices:
+[docs/THIRD-PARTY.md](docs/THIRD-PARTY.md).
 
 ## Requirements
 
