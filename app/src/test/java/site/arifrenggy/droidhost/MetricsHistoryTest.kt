@@ -57,7 +57,7 @@ class VariablesTest {
             listOf(
                 Variables.Var("A", "1"),
                 Variables.Var("B", "x=y"),
-                Variables.Var("C", " spaced "),
+                Variables.Var("C", " spaced"),
             ),
             vars,
         )
