@@ -14,7 +14,10 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
+import android.text.Editable
+import android.text.TextWatcher
 import android.view.Gravity
+import android.view.KeyEvent
 import android.view.View
 import android.widget.Button
 import android.widget.CheckBox
@@ -112,7 +115,7 @@ class MainActivity : ComponentActivity() {
     private var expandedProject: String? = null
     private var detailTab = "Deployments"
     private val stagedChanges = mutableSetOf<String>()
-    private lateinit var canvasBody: TextView
+    private lateinit var canvasTiles: DotGridLayout
 
     private lateinit var databasesList: LinearLayout
     private var selectedDbType = "SQLite"
@@ -434,6 +437,223 @@ class MainActivity : ComponentActivity() {
             }
             addView(pageSubtitle)
         })
+        addView(Button(context).apply {
+            text = "⌕ Search"
+            isAllCaps = false
+            textSize = 13.5f
+            typeface = Typeface.DEFAULT_BOLD
+            minHeight = dp(48)
+            minimumHeight = dp(48)
+            setPadding(dp(14), 0, dp(14), 0)
+            stateListAnimator = null
+            elevation = 0f
+            background = rounded(cSurface, 999, cOutline)
+            setTextColor(cAccentText)
+            contentDescription = "Search services and actions"
+            setOnClickListener { commandPalette() }
+        })
+    }
+
+    /**
+     * Hardware-keyboard shortcuts (Bluetooth keyboard / emulator):
+     * Ctrl or Cmd + K opens search, "/" opens it too when not typing
+     * in a field. Touch remains the primary route on a phone.
+     */
+    override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
+        val modifier = event.isCtrlPressed || event.isMetaPressed
+        if (modifier && keyCode == KeyEvent.KEYCODE_K) {
+            commandPalette()
+            return true
+        }
+        if (keyCode == KeyEvent.KEYCODE_SLASH &&
+            currentFocus !is EditText
+        ) {
+            commandPalette()
+            return true
+        }
+        return super.onKeyDown(keyCode, event)
+    }
+
+    /**
+     * Command palette: search services, databases, pages, and
+     * actions by typing. Everything listed is a real destination or
+     * a real action on this phone.
+     */
+    private fun commandPalette() {
+        data class Entry(
+            val label: String,
+            val hint: String,
+            val action: () -> Unit,
+        )
+        val entries = mutableListOf<Entry>()
+        val projects = AppManager.listApps(this) +
+            AppManager.legacyStaticProjects(this)
+        projects.forEach { project ->
+            val state = when {
+                AppManager.isPaused(project.name) -> "paused"
+                AppManager.isRunning(project.name) -> "online"
+                else -> "stopped"
+            }
+            entries += Entry(
+                project.name,
+                "service · ${project.type} · $state · :${project.port}",
+            ) {
+                showPage("Canvas")
+                expandedProject = project.name
+                detailTab = "Deployments"
+                refreshProjects()
+            }
+            entries += Entry(
+                "Logs: ${project.name}", "service logs",
+            ) {
+                showPage("Canvas")
+                expandedProject = project.name
+                detailTab = "Logs"
+                refreshProjects()
+            }
+            entries += Entry(
+                "Variables: ${project.name}", "environment variables",
+            ) {
+                showPage("Canvas")
+                expandedProject = project.name
+                detailTab = "Variables"
+                refreshProjects()
+            }
+            entries += Entry(
+                if (AppManager.isRunning(project.name)) {
+                    "Stop ${project.name}"
+                } else {
+                    "Start ${project.name}"
+                },
+                "service action",
+            ) {
+                showPage("Canvas")
+                if (AppManager.isRunning(project.name)) {
+                    projectsStatus.text = AppManager.stopApp(project.name)
+                } else {
+                    val entry = ensureRegistered(project)
+                    projectsStatus.text = AppManager.startApp(this, entry)
+                }
+                refreshProjects()
+                refreshUsage()
+            }
+        }
+        DatabaseManager.list(this).forEach { db ->
+            entries += Entry(
+                db.name,
+                "database · ${db.type}" +
+                    if (db.port > 0) " · :${db.port}" else "",
+            ) { showPage("Database") }
+        }
+        listOf("Projects", "Canvas", "Terminal", "Database", "Pengaturan")
+            .forEach { page ->
+                entries += Entry("Go to $page", "page") { showPage(page) }
+            }
+        entries += Entry("＋ New service", "template, empty, or database") {
+            showPage("Canvas")
+            newServiceMenu()
+        }
+        entries += Entry("Start web server", "local web server") {
+            requestNotificationPermissionIfNeeded()
+            ServerForegroundService.startWeb(this)
+            refreshSoon()
+        }
+        entries += Entry("Stop web server", "local web server") {
+            ServerForegroundService.stopWeb(this)
+            refreshSoon()
+        }
+        entries += Entry("Shared variables", "all services") {
+            showPage("Projects")
+        }
+        entries += Entry("Scheduled jobs (cron)", "canvas") {
+            showPage("Canvas")
+        }
+        entries += Entry("Backup", "pengaturan") { showPage("Pengaturan") }
+        entries += Entry("Network and domains", "pengaturan") {
+            showPage("Pengaturan")
+        }
+
+        val container = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(16), dp(8), dp(16), dp(8))
+        }
+        val input = EditText(this).styled().apply {
+            hint = "Search services, databases, actions…"
+            setSingleLine(true)
+        }
+        container.addView(input)
+        val results = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+        }
+        val scroll = ScrollView(this).apply {
+            addView(results)
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, dp(420),
+            )
+        }
+        container.addView(scroll)
+        val dialog = AlertDialog.Builder(this)
+            .setTitle("Search")
+            .setView(container)
+            .setNegativeButton("Close", null)
+            .create()
+        fun render(query: String) {
+            results.removeAllViews()
+            val q = query.trim().lowercase()
+            val matches = entries.filter {
+                q.isBlank() || it.label.lowercase().contains(q) ||
+                    it.hint.lowercase().contains(q)
+            }.take(30)
+            if (matches.isEmpty()) {
+                results.addView(emptyState(
+                    "Nothing matches \"$query\". Try a service " +
+                        "name, a page, or \"new\"."
+                ))
+                return
+            }
+            matches.forEach { entry ->
+                results.addView(LinearLayout(this).apply {
+                    orientation = LinearLayout.VERTICAL
+                    background = rounded(cSurfaceVariant, 12)
+                    setPadding(dp(14), dp(10), dp(14), dp(10))
+                    isClickable = true
+                    isFocusable = true
+                    layoutParams = LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.MATCH_PARENT,
+                        LinearLayout.LayoutParams.WRAP_CONTENT,
+                    ).apply { topMargin = dp(8) }
+                    addView(TextView(context).apply {
+                        text = entry.label
+                        textSize = 15f
+                        typeface = Typeface.DEFAULT_BOLD
+                        setTextColor(cText)
+                    })
+                    addView(TextView(context).apply {
+                        text = entry.hint
+                        textSize = 12.5f
+                        setTextColor(cMuted)
+                    })
+                    setOnClickListener {
+                        dialog.dismiss()
+                        entry.action()
+                    }
+                })
+            }
+        }
+        input.addTextChangedListener(object : TextWatcher {
+            override fun beforeTextChanged(
+                s: CharSequence?, a: Int, b: Int, c: Int,
+            ) = Unit
+            override fun onTextChanged(
+                s: CharSequence?, a: Int, b: Int, c: Int,
+            ) = Unit
+            override fun afterTextChanged(s: Editable?) {
+                render(s?.toString() ?: "")
+            }
+        })
+        render("")
+        dialog.show()
+        input.requestFocus()
     }
 
     private fun deviceCard(): View = card("Device") {
@@ -575,46 +795,237 @@ class MainActivity : ComponentActivity() {
      * fake regions or scaling.
      */
     private fun canvasCard(): View = card("Project canvas") {
-        addView(statusPill("● production"))
-        canvasBody = bodyText("")
-        addView(canvasBody)
+        addView(LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            addView(statusPill("● production").apply {
+                setPill(this, "● production", true)
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                )
+            })
+            addView(mutedText("this phone · one environment").apply {
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                ).apply { marginStart = dp(10) }
+            })
+        })
+        canvasTiles = DotGridLayout(
+            this@MainActivity,
+            if (darkMode) 0xFF2C4036.toInt() else 0xFFC9D6CC.toInt(),
+            cAccentText,
+        ).apply {
+            background = rounded(cBg, 16, cOutline)
+            setPadding(dp(12), dp(12), dp(12), dp(12))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+            ).apply { topMargin = dp(8) }
+        }
+        addView(canvasTiles)
         addView(styledButton("＋ New", ButtonKind.PRIMARY) { newServiceMenu() })
         addView(mutedText(
-            "Services on this phone. A line to a database means " +
-                "the service is linked to it and receives " +
+            "Tap a tile to open its deployments, logs, metrics, " +
+                "variables, and domains. A line to a database " +
+                "means the service is linked and receives " +
                 "DATABASE_URL when it starts."
         ))
     }
 
+    /** One service or database tile on the dotted canvas. */
+    private fun canvasTile(
+        icon: String,
+        title: String,
+        stateLabel: String,
+        stateOk: Boolean?,
+        lines: List<String>,
+        sparkValues: List<Double>,
+        onTap: () -> Unit,
+    ): LinearLayout = LinearLayout(this).apply {
+        orientation = LinearLayout.VERTICAL
+        background = rounded(cSurface, 16, cOutline)
+        elevation = dp(2).toFloat()
+        setPadding(dp(14), dp(12), dp(14), dp(12))
+        isClickable = true
+        isFocusable = true
+        contentDescription = "$title, $stateLabel"
+        layoutParams = LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT,
+        ).apply { bottomMargin = dp(18) }
+        addView(LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            addView(TextView(context).apply {
+                text = icon
+                textSize = 15f
+                typeface = Typeface.DEFAULT_BOLD
+                gravity = Gravity.CENTER
+                setTextColor(cAccentText)
+                background = rounded(cSuccessTint, 10)
+                layoutParams = LinearLayout.LayoutParams(dp(36), dp(36))
+            })
+            addView(LinearLayout(context).apply {
+                orientation = LinearLayout.VERTICAL
+                layoutParams = LinearLayout.LayoutParams(
+                    0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f,
+                ).apply { marginStart = dp(10) }
+                addView(TextView(context).apply {
+                    text = title
+                    textSize = 16f
+                    typeface = Typeface.DEFAULT_BOLD
+                    setTextColor(cText)
+                })
+                addView(TextView(context).apply {
+                    text = lines.firstOrNull() ?: ""
+                    textSize = 12.5f
+                    setTextColor(cMuted)
+                })
+            })
+            addView(statusPill(stateLabel).apply {
+                setPill(this, stateLabel, stateOk)
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                )
+            })
+        })
+        lines.drop(1).forEach { line ->
+            addView(TextView(context).apply {
+                text = line
+                textSize = 12.5f
+                typeface = Typeface.MONOSPACE
+                setTextColor(cMuted)
+                setPadding(0, dp(4), 0, 0)
+            })
+        }
+        if (sparkValues.size >= 2) {
+            addView(SparklineView(context, sparkValues, cAccentText).apply {
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT, dp(36),
+                ).apply { topMargin = dp(8) }
+                contentDescription = "Memory trend"
+            })
+        }
+        setOnClickListener { onTap() }
+    }
+
     private fun refreshCanvas() {
-        if (!::canvasBody.isInitialized) return
+        if (!::canvasTiles.isInitialized) return
+        canvasTiles.removeAllViews()
+        canvasTiles.connections = emptyList()
         val projects = AppManager.listApps(this) +
             AppManager.legacyStaticProjects(this)
         val databases = DatabaseManager.list(this)
-        canvasBody.text = buildString {
-            if (projects.isEmpty() && databases.isEmpty()) {
-                append("Empty canvas. Tap ＋ New to add a service " +
-                    "or database.")
+        if (projects.isEmpty() && databases.isEmpty()) {
+            canvasTiles.addView(emptyStateAction(
+                "Empty canvas",
+                "Your first service lives here as a tile, linked " +
+                    "to its database. Start from a template or " +
+                    "create an empty service.",
+                "＋ New service",
+            ) { newServiceMenu() })
+            return
+        }
+        val dbTiles = mutableMapOf<String, View>()
+        val serviceTiles = mutableListOf<Pair<AppManager.AppEntry, View>>()
+        projects.forEach { project ->
+            val running = AppManager.isRunning(project.name)
+            val paused = AppManager.isPaused(project.name)
+            val state = when {
+                paused -> "❚❚ Paused"
+                running -> "● Online"
+                else -> "○ Stopped"
             }
-            projects.forEach { project ->
-                val state = when {
-                    AppManager.isPaused(project.name) -> "paused"
-                    AppManager.isRunning(project.name) -> "online"
-                    else -> "stopped"
+            val history = MetricsHistory.list(this, project.name)
+            val metricsLine = if (running) {
+                val m = AppManager.metrics(project.name)
+                if (m != null) {
+                    "RAM ${m.rssKb / 1024} MB · CPU time " +
+                        "%.1f s".format(m.cpuSeconds)
+                } else {
+                    "metrics unavailable"
                 }
-                appendLine("▣ ${project.name} · ${project.type} · $state")
-                appendLine("    :${project.port} · ${project.environment}")
-                if (project.database.isNotBlank()) {
-                    appendLine("    └─ linked to ${project.database}")
+            } else {
+                "not running"
+            }
+            val tile = canvasTile(
+                icon = project.type.take(2).uppercase(),
+                title = project.name,
+                stateLabel = state,
+                stateOk = if (running && !paused) true else null,
+                lines = listOf(
+                    "${project.type} · ${project.environment}",
+                    (if (project.domain.isNotBlank()) {
+                        "http://${project.domain}:${project.port}/"
+                    } else {
+                        "127.0.0.1:${project.port}"
+                    }) + " · $metricsLine",
+                ),
+                sparkValues = history.map { it.rssMb },
+            ) {
+                expandedProject = project.name
+                detailTab = "Deployments"
+                refreshProjects()
+            }
+            serviceTiles += project to tile
+            canvasTiles.addView(tile)
+        }
+        databases.forEach { db ->
+            val tile = canvasTile(
+                icon = "DB",
+                title = db.name,
+                stateLabel = db.type,
+                stateOk = null,
+                lines = listOf(
+                    "database · private on this phone",
+                    if (db.port > 0) {
+                        "127.0.0.1:${db.port} · user ${db.user}"
+                    } else {
+                        "/root/databases/${db.name}.db"
+                    },
+                ),
+                sparkValues = emptyList(),
+            ) { showPage("Database") }
+            dbTiles[db.name] = tile
+            canvasTiles.addView(tile)
+        }
+        canvasTiles.connections = serviceTiles.mapNotNull { (project, tile) ->
+            val dbName = project.database
+                .substringAfter(": ", project.database).trim()
+            dbTiles[dbName]?.let { tile to it }
+        }
+        canvasTiles.invalidate()
+    }
+
+    /**
+     * Sample running services into local metrics history. Called
+     * from the periodic refresh; the store itself enforces the
+     * minimum interval, and volume size is only walked when a
+     * sample is actually due.
+     */
+    private fun sampleMetrics() {
+        val now = System.currentTimeMillis()
+        (AppManager.listApps(this) + AppManager.legacyStaticProjects(this))
+            .filter { AppManager.isRunning(it.name) }
+            .forEach { project ->
+                val last = MetricsHistory.list(this, project.name)
+                    .lastOrNull()
+                if (last != null &&
+                    now - last.atMillis < MetricsHistory.MIN_INTERVAL_MS
+                ) {
+                    return@forEach
                 }
+                val metrics = AppManager.metrics(project.name)
+                    ?: return@forEach
+                MetricsHistory.record(
+                    this, project.name, metrics.rssKb,
+                    metrics.cpuSeconds,
+                    AppManager.volumeBytes(this, project), now,
+                )
             }
-            databases.forEach { db ->
-                appendLine("▤ ${db.name} · ${db.type}" +
-                    if (db.port > 0) " · :${db.port}" else "")
-            }
-        }.trimEnd()
-        canvasBody.typeface = Typeface.MONOSPACE
-        canvasBody.textSize = 13f
     }
 
     /** Railway's ＋ New: service from template, empty, or database. */
@@ -622,6 +1033,9 @@ class MainActivity : ComponentActivity() {
         val options = arrayOf(
             "Static website", "PHP service", "Node.js service",
             "Python service", "WordPress", "Database",
+            "Stack: WordPress + MariaDB",
+            "Stack: PHP + SQLite",
+            "Stack: Node.js + PostgreSQL",
         )
         AlertDialog.Builder(this)
             .setTitle("New service")
@@ -632,7 +1046,10 @@ class MainActivity : ComponentActivity() {
                     2 -> createFromTemplate("Node.js")
                     3 -> createFromTemplate("Python")
                     4 -> createFromTemplate("WordPress")
-                    else -> showPage("Database")
+                    5 -> showPage("Database")
+                    6 -> createStack("wordpress")
+                    7 -> createStack("php-sqlite")
+                    else -> createStack("node-postgres")
                 }
                 refreshCanvas()
             }
@@ -935,6 +1352,127 @@ class MainActivity : ComponentActivity() {
         refreshUsage()
     }
 
+    /**
+     * Template stack: creates the service and its database entry
+     * wired together with a DATABASE_URL reference, like a
+     * multi-service template. The database server itself is still
+     * installed/created by the user on the Database page (it needs
+     * their password); DroidHost never invents credentials.
+     */
+    private fun createStack(kind: String) {
+        val (serviceType, base, db) = when (kind) {
+            "wordpress" -> Triple(
+                "WordPress", "wordpress",
+                DatabaseManager.DbEntry(
+                    "MariaDB", "wordpress_db", "wordpress", 3306,
+                ),
+            )
+            "php-sqlite" -> Triple(
+                "PHP", "php-app",
+                DatabaseManager.DbEntry("SQLite", "php_db", "", 0),
+            )
+            else -> Triple(
+                "Node.js", "node-app",
+                DatabaseManager.DbEntry(
+                    "PostgreSQL", "node_db", "nodeapp", 5432,
+                ),
+            )
+        }
+        if (DatabaseManager.list(this).none { it.name == db.name }) {
+            DatabaseManager.register(this, db)
+        }
+        var name = base
+        var suffix = 2
+        val existing = AppManager.listApps(this).map { it.name }.toSet()
+        while (name in existing) {
+            name = "$base-$suffix"
+            suffix++
+        }
+        val port = AppManager.suggestPort(this)
+        val error = AppManager.createApp(
+            this, name, serviceType, port, "",
+            "DATABASE_URL=\${{${db.name}.DATABASE_URL}}",
+            database = "${db.type}: ${db.name}",
+            source = "template",
+        )
+        if (error != null) {
+            projectsStatus.text = error
+            return
+        }
+        DeploymentManager.record(
+            this, name, "created from $serviceType + ${db.type} stack",
+            "created", "port $port · linked to ${db.name}",
+        )
+        projectsStatus.text =
+            "Stack created: \"$name\" ($serviceType, port $port) " +
+                "linked to ${db.type} \"${db.name}\" with " +
+                "DATABASE_URL set. Install the runtime and " +
+                "create the database server on the Database " +
+                "page, then Start."
+        expandedProject = name
+        refreshProjects()
+        refreshUsage()
+    }
+
+    /** One template in the gallery: what you get + Deploy. */
+    private fun templateCard(
+        icon: String,
+        title: String,
+        description: String,
+        creates: String,
+        onDeploy: () -> Unit,
+    ): View = LinearLayout(this).apply {
+        orientation = LinearLayout.HORIZONTAL
+        gravity = Gravity.CENTER_VERTICAL
+        background = rounded(cSurfaceVariant, 14)
+        setPadding(dp(14), dp(12), dp(14), dp(12))
+        layoutParams = LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT,
+        ).apply { topMargin = dp(8) }
+        addView(TextView(context).apply {
+            text = icon
+            textSize = 14f
+            typeface = Typeface.DEFAULT_BOLD
+            gravity = Gravity.CENTER
+            setTextColor(cAccentText)
+            background = rounded(cSuccessTint, 10)
+            layoutParams = LinearLayout.LayoutParams(dp(40), dp(40))
+        })
+        addView(LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f,
+            ).apply { marginStart = dp(12); marginEnd = dp(10) }
+            addView(TextView(context).apply {
+                text = title
+                textSize = 15f
+                typeface = Typeface.DEFAULT_BOLD
+                setTextColor(cText)
+            })
+            addView(TextView(context).apply {
+                text = description
+                textSize = 12.5f
+                setTextColor(cMuted)
+                setLineSpacing(0f, 1.25f)
+            })
+            addView(TextView(context).apply {
+                text = creates
+                textSize = 12f
+                typeface = Typeface.MONOSPACE
+                setTextColor(cMuted)
+                setPadding(0, dp(2), 0, 0)
+            })
+        })
+        addView(compactButton("Deploy", ButtonKind.PRIMARY) { onDeploy() }
+            .apply {
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                )
+            })
+    }
+
     private fun redeployProject(project: AppManager.AppEntry, action: String) {
         val entry = ensureRegistered(project)
         AppManager.stopApp(entry.name)
@@ -1015,23 +1553,19 @@ class MainActivity : ComponentActivity() {
                 val history =
                     DeploymentManager.forProject(this, project.name)
                 if (history.isEmpty()) {
-                    container.addView(emptyState(
-                        "No deployments yet. Start or redeploy " +
-                            "this service and it is recorded here."
-                    ))
+                    container.addView(emptyStateAction(
+                        "No deployments yet",
+                        "Start or redeploy this service and every " +
+                            "deployment is recorded here with its " +
+                            "status, trigger, and time.",
+                        "Deploy now",
+                    ) { redeployProject(project, "deploy") })
                 } else {
-                    history.take(10).forEach { deployment ->
-                        container.addView(bodyText(
-                            "${formatTime(deployment.atMillis)} · " +
-                                "${deployment.action} · " +
-                                deployment.status +
-                                if (deployment.detail.isNotBlank()) {
-                                    "\n${deployment.detail}"
-                                } else {
-                                    ""
-                                }
-                        ).apply { textSize = 13f })
-                        container.addView(divider())
+                    history.take(15).forEachIndexed { index, deployment ->
+                        container.addView(deploymentRow(
+                            deployment,
+                            isLatest = index == 0,
+                        ))
                     }
                 }
                 container.addView(mutedText(
@@ -1057,76 +1591,409 @@ class MainActivity : ComponentActivity() {
             }
             "Variables" -> {
                 container.addView(mutedText(
-                    "Environment variables for this service, one " +
-                        "KEY=value per line. Applied on next start " +
-                        "or redeploy. Reference a database like " +
-                        "Railway: DATABASE_URL=" +
-                        "\${{mydb.DATABASE_URL}}. PORT, " +
-                        "DATABASE_URL, DROIDHOST_SERVICE_NAME, " +
+                    "Environment variables for this service. " +
+                        "Applied on next start or redeploy. " +
+                        "PORT, DATABASE_URL, " +
+                        "DROIDHOST_SERVICE_NAME, " +
                         "DROIDHOST_ENVIRONMENT and " +
                         "DROIDHOST_VOLUME_PATH are set by DroidHost."
                 ))
-                val envEditor = EditText(this).styled().apply {
-                    setText(project.env)
-                    hint = "KEY=value"
-                    minLines = 4
-                    gravity = Gravity.TOP
-                    typeface = Typeface.MONOSPACE
-                    textSize = 13f
+                val sealed = Variables.sealedKeys(this, project.name)
+                val vars = Variables.parse(project.env).toMutableList()
+                if (vars.isEmpty()) {
+                    container.addView(emptyState(
+                        "No variables yet. Add one below, or " +
+                            "insert a database reference."
+                    ))
                 }
-                container.addView(envEditor)
-                container.addView(actionButton("Save variables") {
-                    val error = AppManager.updateApp(
-                        this@MainActivity,
-                        project.copy(env = envEditor.text.toString()),
-                    )
-                    if (error == null) stagedChanges.add(project.name)
-                    projectsStatus.text = error
-                        ?: "Variables staged. Deploy to apply."
-                    refreshProjects()
+                // Row editors; values masked until revealed, sealed
+                // values never shown again.
+                val editors = mutableListOf<Pair<EditText, EditText>>()
+                vars.forEach { variable ->
+                    val isSealed = variable.key in sealed
+                    val row = LinearLayout(this).apply {
+                        orientation = LinearLayout.VERTICAL
+                        background = rounded(cSurface, 12, cOutline)
+                        setPadding(dp(12), dp(10), dp(12), dp(10))
+                        layoutParams = LinearLayout.LayoutParams(
+                            LinearLayout.LayoutParams.MATCH_PARENT,
+                            LinearLayout.LayoutParams.WRAP_CONTENT,
+                        ).apply { topMargin = dp(8) }
+                    }
+                    val keyEditor = EditText(this).styled().apply {
+                        setText(variable.key)
+                        hint = "KEY"
+                        setSingleLine(true)
+                        typeface = Typeface.MONOSPACE
+                        textSize = 13.5f
+                    }
+                    val valueEditor = EditText(this).styled().apply {
+                        hint = "value"
+                        setSingleLine(true)
+                        typeface = Typeface.MONOSPACE
+                        textSize = 13.5f
+                        if (isSealed) {
+                            setText("")
+                            this.hint = "sealed — type to replace"
+                            inputType = android.text.InputType
+                                .TYPE_CLASS_TEXT or
+                                android.text.InputType
+                                    .TYPE_TEXT_VARIATION_PASSWORD
+                        } else {
+                            setText(variable.value)
+                            inputType = android.text.InputType
+                                .TYPE_CLASS_TEXT or
+                                android.text.InputType
+                                    .TYPE_TEXT_VARIATION_PASSWORD
+                        }
+                    }
+                    editors += keyEditor to valueEditor
+                    row.addView(keyEditor)
+                    row.addView(valueEditor)
+                    row.addView(buttonRow(
+                        compactButton("Reveal") {
+                            if (isSealed) {
+                                projectsStatus.text =
+                                    "\"${variable.key}\" is sealed; " +
+                                        "its value is never shown. " +
+                                        "Type a new value to replace it."
+                            } else {
+                                valueEditor.inputType =
+                                    android.text.InputType
+                                        .TYPE_CLASS_TEXT
+                                valueEditor.setSelection(
+                                    valueEditor.text.length,
+                                )
+                            }
+                        },
+                        compactButton(
+                            if (isSealed) "Unseal" else "Seal",
+                        ) {
+                            Variables.setSealed(
+                                this@MainActivity, project.name,
+                                variable.key, !isSealed,
+                            )
+                            projectsStatus.text = if (isSealed) {
+                                "\"${variable.key}\" unsealed."
+                            } else {
+                                "\"${variable.key}\" sealed: hidden " +
+                                    "from now on and left out of " +
+                                    "config export. Stored on this " +
+                                    "phone like other variables."
+                            }
+                            refreshProjects()
+                        },
+                        compactButton("Copy") {
+                            if (isSealed) {
+                                projectsStatus.text =
+                                    "Sealed values cannot be copied."
+                            } else {
+                                copyText(
+                                    variable.key,
+                                    valueEditor.text.toString(),
+                                )
+                                projectsStatus.text =
+                                    "Copied ${variable.key}."
+                            }
+                        },
+                        compactButton("Delete", ButtonKind.DANGER) {
+                            val remaining = vars.filter {
+                                it.key != variable.key
+                            }
+                            val error = AppManager.updateApp(
+                                this@MainActivity,
+                                project.copy(
+                                    env = Variables.serialize(remaining),
+                                ),
+                            )
+                            if (error == null) {
+                                stagedChanges.add(project.name)
+                                Variables.setSealed(
+                                    this@MainActivity, project.name,
+                                    variable.key, false,
+                                )
+                            }
+                            projectsStatus.text = error
+                                ?: "Variable removed. Deploy to apply."
+                            refreshProjects()
+                        },
+                    ))
+                    container.addView(row)
+                }
+                // Add-variable row.
+                val newKey = EditText(this).styled().apply {
+                    hint = "New key, e.g. API_KEY"
+                    setSingleLine(true)
+                    typeface = Typeface.MONOSPACE
+                    textSize = 13.5f
+                }
+                val newValue = EditText(this).styled().apply {
+                    hint = "New value (or insert a reference below)"
+                    setSingleLine(true)
+                    typeface = Typeface.MONOSPACE
+                    textSize = 13.5f
+                }
+                container.addView(newKey)
+                container.addView(newValue)
+                val databases = DatabaseManager.list(this)
+                if (databases.isNotEmpty()) {
+                    container.addView(actionButton(
+                        "Insert database reference"
+                    ) {
+                        val options = databases.flatMap { db ->
+                            Variables.referencesFor(db.name).map {
+                                "${db.name}.${it.first}" to it.second
+                            }
+                        }
+                        AlertDialog.Builder(this@MainActivity)
+                            .setTitle("Reference")
+                            .setItems(
+                                options.map { it.first }.toTypedArray(),
+                            ) { _, which ->
+                                newValue.setText(options[which].second)
+                                if (newKey.text.isBlank()) {
+                                    newKey.setText(
+                                        options[which].first
+                                            .substringAfter("."),
+                                    )
+                                }
+                            }
+                            .setNegativeButton("Cancel", null)
+                            .show()
+                    })
+                }
+                container.addView(styledButton(
+                    "Save variables", ButtonKind.PRIMARY,
+                ) {
+                    val updated = mutableListOf<Variables.Var>()
+                    var invalid: String? = null
+                    editors.forEachIndexed { index, (keyEditor, valueEditor) ->
+                        val key = keyEditor.text.toString().trim()
+                        val original = vars.getOrNull(index)
+                        val typed = valueEditor.text.toString()
+                        val value = if (original != null &&
+                            original.key in sealed && typed.isEmpty()
+                        ) {
+                            original.value
+                        } else {
+                            typed
+                        }
+                        if (!Variables.isValidKey(key)) {
+                            invalid = key
+                        } else {
+                            updated += Variables.Var(key, value)
+                        }
+                    }
+                    val addedKey = newKey.text.toString().trim()
+                    if (addedKey.isNotBlank()) {
+                        if (!Variables.isValidKey(addedKey)) {
+                            invalid = addedKey
+                        } else {
+                            updated += Variables.Var(
+                                addedKey, newValue.text.toString(),
+                            )
+                        }
+                    }
+                    if (invalid != null) {
+                        projectsStatus.text =
+                            "\"$invalid\" is not a valid variable " +
+                                "name. Use letters, numbers, and " +
+                                "underscores, starting with a letter."
+                    } else {
+                        val error = AppManager.updateApp(
+                            this@MainActivity,
+                            project.copy(
+                                env = Variables.serialize(updated),
+                            ),
+                        )
+                        if (error == null) stagedChanges.add(project.name)
+                        projectsStatus.text = error
+                            ?: "Variables staged. Deploy to apply."
+                        refreshProjects()
+                    }
                 })
+                container.addView(mutedText(
+                    "References resolve at start: " +
+                        "\${{mydb.DATABASE_URL}} becomes that " +
+                        "database's connection string on this " +
+                        "phone. Sealed values are write-only here " +
+                        "and excluded from config export."
+                ))
             }
             "Metrics" -> {
+                sampleMetrics()
                 val metrics = AppManager.metrics(project.name)
                 val uptime = AppManager.uptimeMillis(project.name)
+                val history = MetricsHistory.list(this, project.name)
                 container.addView(bodyText(
                     if (metrics == null) {
-                        "Metrics unavailable: service is stopped " +
-                            "or its process cannot be measured."
+                        "Service is stopped or its process cannot " +
+                            "be measured right now. History below " +
+                            "is what was measured while it ran."
                     } else {
-                        "Memory (RSS): ${metrics.rssKb / 1024} MB\n" +
+                        "Memory (RSS): ${metrics.rssKb / 1024} MB · " +
                             "CPU time total: " +
                             "%.1f s".format(metrics.cpuSeconds) +
                             (if (uptime != null) {
-                                "\nUptime: ${formatDuration(uptime)}"
+                                " · uptime ${formatDuration(uptime)}"
                             } else { "" })
                     }
                 ))
+                if (history.size < 2) {
+                    container.addView(emptyState(
+                        "Not enough history yet. DroidHost samples " +
+                            "a running service about every 30 " +
+                            "seconds while the app is open; graphs " +
+                            "appear after a few samples."
+                    ))
+                } else {
+                    container.addView(sectionTitle("Memory (MB)"))
+                    container.addView(LineChartView(
+                        this, history.map { it.rssMb },
+                        cAccentText, cOutline,
+                    ).apply {
+                        layoutParams = LinearLayout.LayoutParams(
+                            LinearLayout.LayoutParams.MATCH_PARENT, dp(120),
+                        )
+                        contentDescription = "Memory history graph"
+                    })
+                    container.addView(mutedText(
+                        "now %.0f MB · peak %.0f MB · %d samples"
+                            .format(
+                                history.last().rssMb,
+                                history.maxOf { it.rssMb },
+                                history.size,
+                            )
+                    ))
+                    val cpu = MetricsHistory.cpuPercents(history)
+                    container.addView(sectionTitle(
+                        "CPU (% of one core)"
+                    ))
+                    container.addView(LineChartView(
+                        this, cpu, cWarning, cOutline,
+                    ).apply {
+                        layoutParams = LinearLayout.LayoutParams(
+                            LinearLayout.LayoutParams.MATCH_PARENT, dp(120),
+                        )
+                        contentDescription = "CPU history graph"
+                    })
+                    container.addView(mutedText(
+                        "now %.0f%% · peak %.0f%%".format(
+                            cpu.lastOrNull() ?: 0.0,
+                            cpu.maxOrNull() ?: 0.0,
+                        )
+                    ))
+                    container.addView(sectionTitle("Volume (KB)"))
+                    container.addView(LineChartView(
+                        this, history.map { it.volumeKb.toDouble() },
+                        cMuted, cOutline,
+                    ).apply {
+                        layoutParams = LinearLayout.LayoutParams(
+                            LinearLayout.LayoutParams.MATCH_PARENT, dp(90),
+                        )
+                        contentDescription = "Volume history graph"
+                    })
+                    container.addView(mutedText(
+                        "Samples are taken only while DroidHost " +
+                            "runs; gaps are real gaps. Network per " +
+                            "service is not measurable honestly " +
+                            "inside PRoot, so it is not shown."
+                    ))
+                }
                 val volume = AppManager.volumeBytes(this, project)
                 container.addView(mutedText(
                     "Volume: /root/data/${project.name} · " +
                         (volume?.let { "${it / 1024} KB used" }
                             ?: "created on first start") +
-                        ". Files here persist across redeploys."
+                        ". Files here persist across redeploys. " +
+                        "Private address: 127.0.0.1:${project.port} " +
+                        "(other services on this phone reach it " +
+                        "there; nothing is exposed by default)."
                 ))
-                container.addView(actionButton("Refresh metrics") {
-                    refreshProjects()
-                })
+                container.addView(buttonRow(
+                    compactButton("Refresh metrics") { refreshProjects() },
+                    compactButton("Clear history", ButtonKind.DANGER) {
+                        MetricsHistory.clear(this@MainActivity, project.name)
+                        refreshProjects()
+                    },
+                ))
             }
             "Domains" -> {
                 container.addView(sectionTitle("Domains"))
-                container.addView(bodyText(
-                    WebServer.addressLines(project.port) +
-                        if (project.domain.isNotBlank()) {
-                            "\nhttp://${project.domain}:${project.port}/" +
-                                " (add this name to your router DNS " +
-                                "or device hosts file)"
-                        } else {
-                            "\nNo local domain set."
-                        }
-                ).apply {
-                    typeface = Typeface.MONOSPACE
-                    textSize = 13f
+                val addresses = mutableListOf<Pair<String, String>>()
+                WebServer.addressLines(project.port)
+                    .lineSequence().map { it.trim() }
+                    .filter { it.startsWith("http") }
+                    .forEach { addresses += "Local network" to it }
+                if (project.domain.isNotBlank()) {
+                    addresses += "Local domain" to
+                        "http://${project.domain}:${project.port}/"
+                }
+                addresses.forEach { (label, url) ->
+                    container.addView(LinearLayout(this).apply {
+                        orientation = LinearLayout.VERTICAL
+                        background = rounded(cSurface, 12, cOutline)
+                        setPadding(dp(12), dp(10), dp(12), dp(10))
+                        layoutParams = LinearLayout.LayoutParams(
+                            LinearLayout.LayoutParams.MATCH_PARENT,
+                            LinearLayout.LayoutParams.WRAP_CONTENT,
+                        ).apply { topMargin = dp(8) }
+                        addView(TextView(context).apply {
+                            text = label
+                            textSize = 12f
+                            typeface = Typeface.DEFAULT_BOLD
+                            setTextColor(cMuted)
+                        })
+                        addView(TextView(context).apply {
+                            text = url
+                            textSize = 13.5f
+                            typeface = Typeface.MONOSPACE
+                            setTextColor(cText)
+                            setTextIsSelectable(true)
+                            setPadding(0, dp(2), 0, dp(2))
+                        })
+                        addView(buttonRow(
+                            compactButton("Copy") {
+                                copyText(project.name, url)
+                                projectsStatus.text = "Copied $url"
+                            },
+                            compactButton("Open") {
+                                runCatching {
+                                    startActivity(
+                                        Intent(
+                                            Intent.ACTION_VIEW,
+                                            Uri.parse(url),
+                                        ),
+                                    )
+                                }
+                            },
+                        ))
+                    })
+                }
+                if (project.domain.isBlank()) {
+                    container.addView(mutedText(
+                        "No local domain yet. Set one below, then " +
+                            "add the name to your router DNS or " +
+                            "device hosts file."
+                    ))
+                }
+                val domainEditor = EditText(this).styled().apply {
+                    setText(project.domain)
+                    hint = "Local domain, e.g. mysite.local"
+                    setSingleLine(true)
+                }
+                container.addView(domainEditor)
+                container.addView(actionButton("Save domain") {
+                    val error = AppManager.updateApp(
+                        this@MainActivity,
+                        project.copy(
+                            domain = domainEditor.text.toString().trim(),
+                        ),
+                    )
+                    if (error == null) stagedChanges.add(project.name)
+                    projectsStatus.text = error
+                        ?: "Domain staged. Deploy to apply."
+                    refreshProjects()
                 })
                 container.addView(mutedText(
                     "Generate a public domain with Cloudflare " +
@@ -1242,6 +2109,108 @@ class MainActivity : ComponentActivity() {
             }
         }
         return container
+    }
+
+    /** One deployment as a timeline row with status dot. */
+    private fun deploymentRow(
+        deployment: DeploymentManager.Deployment,
+        isLatest: Boolean,
+    ): View {
+        val failed = deployment.status.contains("fail", true)
+        val active = isLatest &&
+            (deployment.status == "running" ||
+                deployment.status == "created")
+        val dotColor = when {
+            failed -> cDanger
+            active -> cSuccess
+            deployment.status == "stopped" ||
+                deployment.status == "paused" -> cWarning
+            else -> cMuted
+        }
+        return LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(dp(2), dp(8), dp(2), dp(8))
+            addView(LinearLayout(context).apply {
+                orientation = LinearLayout.VERTICAL
+                gravity = Gravity.CENTER_HORIZONTAL
+                layoutParams = LinearLayout.LayoutParams(
+                    dp(20), LinearLayout.LayoutParams.MATCH_PARENT,
+                )
+                addView(View(context).apply {
+                    background = rounded(dotColor, 999)
+                    layoutParams = LinearLayout.LayoutParams(dp(10), dp(10))
+                        .apply { topMargin = dp(4) }
+                })
+                addView(View(context).apply {
+                    setBackgroundColor(cOutline)
+                    layoutParams = LinearLayout.LayoutParams(dp(2), 0, 1f)
+                        .apply { topMargin = dp(4) }
+                })
+            })
+            addView(LinearLayout(context).apply {
+                orientation = LinearLayout.VERTICAL
+                layoutParams = LinearLayout.LayoutParams(
+                    0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f,
+                ).apply { marginStart = dp(8) }
+                addView(LinearLayout(context).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                    addView(TextView(context).apply {
+                        text = deployment.action
+                            .replaceFirstChar { it.uppercase() }
+                        textSize = 14.5f
+                        typeface = Typeface.DEFAULT_BOLD
+                        setTextColor(cText)
+                        layoutParams = LinearLayout.LayoutParams(
+                            0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f,
+                        )
+                    })
+                    addView(statusPill(
+                        when {
+                            failed -> "● Failed"
+                            active -> "● Active"
+                            else -> "○ " + deployment.status
+                        },
+                    ).apply {
+                        setPill(
+                            this, text.toString(),
+                            if (failed) false else if (active) true else null,
+                        )
+                        layoutParams = LinearLayout.LayoutParams(
+                            LinearLayout.LayoutParams.WRAP_CONTENT,
+                            LinearLayout.LayoutParams.WRAP_CONTENT,
+                        )
+                    })
+                })
+                addView(TextView(context).apply {
+                    text = "${relativeTime(deployment.atMillis)} · " +
+                        formatTime(deployment.atMillis) +
+                        " · trigger: manual"
+                    textSize = 12.5f
+                    setTextColor(cMuted)
+                })
+                if (deployment.detail.isNotBlank()) {
+                    addView(TextView(context).apply {
+                        text = deployment.detail
+                        textSize = 12.5f
+                        typeface = Typeface.MONOSPACE
+                        setTextColor(cMuted)
+                        setTextIsSelectable(true)
+                        setPadding(0, dp(2), 0, 0)
+                    })
+                }
+            })
+        }
+    }
+
+    private fun relativeTime(millis: Long): String {
+        val diff = System.currentTimeMillis() - millis
+        return when {
+            diff < 60_000 -> "just now"
+            diff < 3_600_000 -> "${diff / 60_000}m ago"
+            diff < 86_400_000 -> "${diff / 3_600_000}h ago"
+            else -> "${diff / 86_400_000}d ago"
+        }
     }
 
     private fun formatTime(millis: Long): String =
@@ -1501,17 +2470,42 @@ class MainActivity : ComponentActivity() {
         ))
         projectsStatus = mutedText("")
         addView(projectsStatus)
-        addView(sectionTitle("Start from a template"))
-        addView(buttonRow(
-            *listOf("Static", "PHP", "Node.js").map { type ->
-                compactButton(type) { createFromTemplate(type) }
-            }.toTypedArray()
-        ))
-        addView(buttonRow(
-            *listOf("Python", "WordPress").map { type ->
-                compactButton(type) { createFromTemplate(type) }
-            }.toTypedArray()
-        ))
+        addView(sectionTitle("Templates"))
+        addView(templateCard(
+            "ST", "Static website",
+            "HTML, CSS, and JavaScript served as-is. No runtime " +
+                "install needed.",
+            "creates: 1 service",
+        ) { createFromTemplate("Static") })
+        addView(templateCard(
+            "WP", "WordPress + MariaDB",
+            "WordPress service linked to a MariaDB database " +
+                "with DATABASE_URL wired in.",
+            "creates: 1 service + 1 database + variables",
+        ) { createStack("wordpress") })
+        addView(templateCard(
+            "PHP", "PHP + SQLite",
+            "PHP service with a SQLite database file. Light " +
+                "enough for a small phone.",
+            "creates: 1 service + 1 database + variables",
+        ) { createStack("php-sqlite") })
+        addView(templateCard(
+            "JS", "Node.js + PostgreSQL",
+            "Node.js service linked to PostgreSQL with " +
+                "DATABASE_URL wired in.",
+            "creates: 1 service + 1 database + variables",
+        ) { createStack("node-postgres") })
+        addView(templateCard(
+            "PY", "Python service",
+            "Python HTTP service; install the Python runtime " +
+                "from Projects if needed.",
+            "creates: 1 service",
+        ) { createFromTemplate("Python") })
+        addView(templateCard(
+            "PHP", "PHP service",
+            "PHP built-in server for a PHP site or API.",
+            "creates: 1 service",
+        ) { createFromTemplate("PHP") })
         val form = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
             visibility = View.GONE
@@ -1692,11 +2686,13 @@ class MainActivity : ComponentActivity() {
         val projects = AppManager.listApps(this) +
             AppManager.legacyStaticProjects(this)
         if (projects.isEmpty()) {
-            projectsList.addView(emptyState(
-                "No projects yet. Tap Create project, pick a " +
-                    "runtime, and your first website gets its own " +
-                    "port and address here."
-            ))
+            projectsList.addView(emptyStateAction(
+                "Deploy your first service",
+                "Pick a template above or create an empty " +
+                    "service. It gets its own folder, port, " +
+                    "variables, volume, and address on this phone.",
+                "＋ New service",
+            ) { newServiceMenu() })
             return
         }
         projects.forEach { project ->
@@ -3134,7 +4130,10 @@ class MainActivity : ComponentActivity() {
             return
         }
         alerts.forEach { alert ->
-            alertsList.addView(sectionTitle(alert.title))
+            alertsList.addView(bodyText(alert.title).apply {
+                typeface = Typeface.DEFAULT_BOLD
+                textSize = 15f
+            })
             alertsList.addView(mutedText(alert.detail))
             alertsList.addView(buttonRow(
                 compactButton("Restart", ButtonKind.PRIMARY) {
@@ -3519,6 +4518,7 @@ class MainActivity : ComponentActivity() {
             .forEach { it.alpha = if (it.isEnabled) 1f else 0.45f }
 
         supervisorBody.text = supervisorLines()
+        sampleMetrics()
         refreshUsage()
         refreshAlerts()
         StatusWidget.refresh(this)
@@ -3861,8 +4861,9 @@ class MainActivity : ComponentActivity() {
             ).apply { bottomMargin = dp(14) }
             addView(TextView(context).apply {
                 text = title
-                textSize = 18f
+                textSize = 17f
                 typeface = Typeface.DEFAULT_BOLD
+                letterSpacing = -0.01f
                 setTextColor(cText)
                 setPadding(0, 0, 0, dp(10))
             })
@@ -3886,11 +4887,12 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun sectionTitle(text: String): TextView = TextView(this).apply {
-        this.text = text
-        textSize = 15f
+        this.text = text.uppercase()
+        textSize = 12.5f
         typeface = Typeface.DEFAULT_BOLD
-        setTextColor(cText)
-        setPadding(0, dp(14), 0, dp(4))
+        letterSpacing = 0.08f
+        setTextColor(cMuted)
+        setPadding(0, dp(16), 0, dp(4))
     }
 
     private fun divider(): View = View(this).apply {
@@ -3913,9 +4915,42 @@ class MainActivity : ComponentActivity() {
         ).apply { topMargin = dp(8); bottomMargin = dp(8) }
     }
 
+    /** Empty state that guides: what belongs here + the filling action. */
+    private fun emptyStateAction(
+        title: String,
+        body: String,
+        actionLabel: String,
+        action: () -> Unit,
+    ): LinearLayout = LinearLayout(this).apply {
+        orientation = LinearLayout.VERTICAL
+        gravity = Gravity.CENTER_HORIZONTAL
+        background = rounded(cSurfaceVariant, 16)
+        setPadding(dp(20), dp(20), dp(20), dp(20))
+        layoutParams = LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT,
+        ).apply { topMargin = dp(8); bottomMargin = dp(8) }
+        addView(TextView(context).apply {
+            text = title
+            textSize = 16f
+            typeface = Typeface.DEFAULT_BOLD
+            gravity = Gravity.CENTER
+            setTextColor(cText)
+        })
+        addView(TextView(context).apply {
+            text = body
+            textSize = 13.5f
+            gravity = Gravity.CENTER
+            setTextColor(cMuted)
+            setLineSpacing(0f, 1.3f)
+            setPadding(0, dp(6), 0, dp(4))
+        })
+        addView(styledButton(actionLabel, ButtonKind.PRIMARY) { action() })
+    }
+
     private fun statusPill(text: String): TextView = TextView(this).apply {
         this.text = text
-        textSize = 13f
+        textSize = 12f
         typeface = Typeface.DEFAULT_BOLD
         setTextColor(cMuted)
         background = rounded(cSurfaceVariant, 999)
