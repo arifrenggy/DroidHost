@@ -463,6 +463,8 @@ class MainActivity : ComponentActivity() {
         addView(deviceBody)
         batteryWarning = bodyText("").apply {
             setTextColor(cWarning)
+            background = rounded(cWarningTint, 12)
+            setPadding(dp(14), dp(12), dp(14), dp(12))
             visibility = View.GONE
         }
         addView(batteryWarning)
@@ -479,7 +481,7 @@ class MainActivity : ComponentActivity() {
     private fun serviceCard(): View = card("Test service") {
         serviceStatus = statusPill("")
         addView(serviceStatus)
-        addView(bodyText(
+        addView(mutedText(
             "Foreground service skeleton only. It keeps a notification " +
                 "with a Stop action; it does not serve a website yet."
         ))
@@ -499,7 +501,7 @@ class MainActivity : ComponentActivity() {
                 ServerState.setAutostartEnabled(this@MainActivity, checked)
             }
         })
-        addView(bodyText(
+        addView(mutedText(
             "For screen-off survival, allow DroidHost to ignore battery " +
                 "optimization below. Android and Xiaomi may still kill " +
                 "background work; the supervisor log records it honestly " +
@@ -537,6 +539,7 @@ class MainActivity : ComponentActivity() {
         ).apply {
             max = 100
             visibility = View.GONE
+            progressTintList = ColorStateList.valueOf(cPrimary)
         }
         addView(ubuntuProgress)
         ubuntuInstallButton = actionButton(
@@ -554,30 +557,38 @@ class MainActivity : ComponentActivity() {
     private fun webCard(): View = card("Local web server") {
         webStatus = statusPill("")
         addView(webStatus)
-        webBody = bodyText("")
+        webBody = bodyText("").apply {
+            typeface = Typeface.MONOSPACE
+            textSize = 13f
+            background = rounded(cSurfaceVariant, 12)
+            setPadding(dp(14), dp(12), dp(14), dp(12))
+            setTextIsSelectable(true)
+        }
         addView(webBody)
-        supervisorBody = bodyText("")
+        supervisorBody = mutedText("").apply { textSize = 13f }
         addView(supervisorBody)
-        addView(actionButton("Start web server") {
-            requestNotificationPermissionIfNeeded()
-            ServerForegroundService.startWeb(this@MainActivity)
-            refreshSoon()
-        })
-        addView(actionButton("Stop web server") {
-            ServerForegroundService.stopWeb(this@MainActivity)
-            refreshSoon()
-        })
+        addView(buttonRow(
+            compactButton("Start web server", ButtonKind.PRIMARY) {
+                requestNotificationPermissionIfNeeded()
+                ServerForegroundService.startWeb(this@MainActivity)
+                refreshSoon()
+            },
+            compactButton("Stop", ButtonKind.DANGER) {
+                ServerForegroundService.stopWeb(this@MainActivity)
+                refreshSoon()
+            },
+        ))
         addView(actionButton("Check web server") { refresh() })
     }
 
 
 
     private fun sitesCard(): View = card("Static websites") {
-        addView(bodyText(
+        addView(mutedText(
             "Sites live inside Ubuntu at /var/www. One site is served " +
                 "at a time on the local web port, local network only."
         ))
-        sitesStatus = bodyText("")
+        sitesStatus = mutedText("")
         addView(sitesStatus)
         siteNameInput = EditText(context).styled().apply {
             hint = "New site name, e.g. my-site"
@@ -599,8 +610,10 @@ class MainActivity : ComponentActivity() {
             orientation = LinearLayout.VERTICAL
         }
         addView(sitesList)
-        addView(bodyText("index.html editor (tap Edit on a site first):"))
+        addView(sectionTitle("index.html editor"))
+        addView(mutedText("Tap Edit on a site first, then save here."))
         siteEditor = EditText(context).styled().apply {
+            background = rounded(cSurfaceVariant, 12, cOutline)
             typeface = Typeface.MONOSPACE
             textSize = 12f
             minLines = 8
@@ -630,92 +643,160 @@ class MainActivity : ComponentActivity() {
         val selected = SiteManager.selectedSite(this)
         val port = ServerState.webPort(this)
         if (sites.isEmpty()) {
-            sitesList.addView(bodyText("No sites yet. Create one above."))
+            sitesList.addView(emptyState(
+                "No sites yet. Create your first site above; " +
+                    "it gets a starter page you can edit here."
+            ))
             return
         }
         sites.forEach { name ->
             val isSelected = name == selected
-            sitesList.addView(bodyText(
-                (if (isSelected) "● " else "○ ") + name +
-                    if (isSelected) {
-                        "\nServed at:\n" + WebServer.addressLines(port)
-                    } else {
-                        ""
-                    }
-            ))
-            sitesList.addView(actionButton("Serve \"$name\" (start)") {
-                SiteManager.setSelectedSite(this@MainActivity, name)
-                requestNotificationPermissionIfNeeded()
-                // Restart so the server picks up the new docroot.
-                ServerForegroundService.stopWeb(this@MainActivity)
-                refreshHandler.postDelayed({
-                    ServerForegroundService.startWeb(this@MainActivity)
-                    refreshSoon()
-                }, 1_200)
-                sitesStatus.text = "Serving \"$name\" on the local network."
-                refreshSites()
-            })
-            sitesList.addView(actionButton("Stop serving") {
-                ServerForegroundService.stopWeb(this@MainActivity)
-                sitesStatus.text = "Web server stopped."
-                refreshSoon()
-            })
-            sitesList.addView(actionButton("Edit \"$name\" index.html") {
-                editingSite = name
-                siteEditor.setText(SiteManager.readIndex(this@MainActivity, name))
-                sitesStatus.text = "Editing \"$name\" index.html."
-            })
-            sitesList.addView(actionButton("Delete \"$name\"") {
-                AlertDialog.Builder(this@MainActivity)
-                    .setTitle("Delete site \"$name\"?")
-                    .setMessage(
-                        "This permanently deletes /var/www/$name inside Ubuntu."
+            val row = rowCard(
+                title = name,
+                pillText = if (isSelected) "● Served" else "○ Not served",
+                pillOk = isSelected,
+                supporting = if (isSelected) {
+                    WebServer.addressLines(port)
+                } else {
+                    "/var/www/$name"
+                },
+                monoSupporting = true,
+            )
+            row.addView(buttonRow(
+                compactButton("Serve", ButtonKind.PRIMARY) {
+                    SiteManager.setSelectedSite(this@MainActivity, name)
+                    requestNotificationPermissionIfNeeded()
+                    // Restart so the server picks up the new docroot.
+                    ServerForegroundService.stopWeb(this@MainActivity)
+                    refreshHandler.postDelayed({
+                        ServerForegroundService.startWeb(this@MainActivity)
+                        refreshSoon()
+                    }, 1_200)
+                    sitesStatus.text = "Serving \"$name\" on the local network."
+                    refreshSites()
+                },
+                compactButton("Edit index.html") {
+                    editingSite = name
+                    siteEditor.setText(
+                        SiteManager.readIndex(this@MainActivity, name)
                     )
-                    .setNegativeButton("Cancel", null)
-                    .setPositiveButton("Delete") { _, _ ->
-                        if (SiteManager.selectedSite(this@MainActivity) == name) {
-                            ServerForegroundService.stopWeb(this@MainActivity)
+                    sitesStatus.text = "Editing \"$name\" index.html."
+                },
+            ))
+            row.addView(buttonRow(
+                compactButton("Stop serving", ButtonKind.DANGER) {
+                    ServerForegroundService.stopWeb(this@MainActivity)
+                    sitesStatus.text = "Web server stopped."
+                    refreshSoon()
+                },
+                compactButton("Delete", ButtonKind.DANGER) {
+                    AlertDialog.Builder(this@MainActivity)
+                        .setTitle("Delete site \"$name\"?")
+                        .setMessage(
+                            "This permanently deletes /var/www/$name inside Ubuntu."
+                        )
+                        .setNegativeButton("Cancel", null)
+                        .setPositiveButton("Delete") { _, _ ->
+                            if (SiteManager.selectedSite(this@MainActivity) == name) {
+                                ServerForegroundService.stopWeb(this@MainActivity)
+                            }
+                            val ok = SiteManager.deleteSite(this@MainActivity, name)
+                            if (editingSite == name) {
+                                editingSite = null
+                                siteEditor.text.clear()
+                            }
+                            sitesStatus.text = if (ok) {
+                                "Site \"$name\" deleted."
+                            } else {
+                                "Could not delete \"$name\"."
+                            }
+                            refreshSites()
                         }
-                        val ok = SiteManager.deleteSite(this@MainActivity, name)
-                        if (editingSite == name) {
-                            editingSite = null
-                            siteEditor.text.clear()
-                        }
-                        sitesStatus.text = if (ok) {
-                            "Site \"$name\" deleted."
-                        } else {
-                            "Could not delete \"$name\"."
-                        }
-                        refreshSites()
-                    }
-                    .show()
-            })
+                        .show()
+                },
+            ))
+            sitesList.addView(row)
         }
     }
 
     private fun terminalCard(): View = card("Ubuntu terminal") {
-        addView(bodyText(
+        addView(mutedText(
             "Runs one command inside Ubuntu through PRoot. Each command " +
                 "starts in /root; cd does not carry to the next command yet."
         ))
-        terminalInput = EditText(context).styled().apply {
-            hint = "e.g. uname -a"
-            typeface = Typeface.MONOSPACE
-            setSingleLine(true)
+        val panel = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            background = rounded(0xFF0B1F18.toInt(), 16)
+            setPadding(dp(16), dp(14), dp(16), dp(12))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+            ).apply { topMargin = dp(8) }
         }
-        addView(terminalInput)
-        addView(actionButton("Run command") { runTerminalCommand() })
-        addView(actionButton("Stop command") {
-            terminalProcess?.destroyForcibly()
-            appendTerminal("(stop requested)")
-        })
-        addView(actionButton("Clear output") { terminalOutput.text = "" })
-        terminalOutput = bodyText("").apply {
+        terminalOutput = TextView(context).apply {
+            text = ""
             typeface = Typeface.MONOSPACE
-            textSize = 12f
+            textSize = 12.5f
+            setTextColor(0xFFD7E8DF.toInt())
+            setLineSpacing(0f, 1.35f)
+            minHeight = dp(180)
+            gravity = Gravity.TOP
             setTextIsSelectable(true)
         }
-        addView(terminalOutput)
+        panel.addView(terminalOutput)
+        panel.addView(View(context).apply {
+            setBackgroundColor(0xFF1E3A2E.toInt())
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, dp(1),
+            ).apply { topMargin = dp(10); bottomMargin = dp(6) }
+        })
+        val inputRow = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        inputRow.addView(TextView(context).apply {
+            text = "$"
+            typeface = Typeface.MONOSPACE
+            typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
+            textSize = 15f
+            setTextColor(0xFFFFC24B.toInt())
+            setPadding(0, 0, dp(8), 0)
+        })
+        terminalInput = EditText(context).apply {
+            hint = "uname -a"
+            typeface = Typeface.MONOSPACE
+            textSize = 14f
+            setSingleLine(true)
+            setTextColor(0xFFF2F7F4.toInt())
+            setHintTextColor(0xFF7E968A.toInt())
+            setBackgroundColor(Color.TRANSPARENT)
+            imeOptions = android.view.inputmethod.EditorInfo.IME_ACTION_DONE
+            layoutParams = LinearLayout.LayoutParams(
+                0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f,
+            )
+            setOnEditorActionListener { _, _, _ ->
+                runTerminalCommand()
+                true
+            }
+        }
+        inputRow.addView(terminalInput)
+        inputRow.addView(compactButton("Run", ButtonKind.PRIMARY) {
+            runTerminalCommand()
+        }.apply {
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+            ).apply { marginStart = dp(8) }
+        })
+        panel.addView(inputRow)
+        addView(panel)
+        addView(buttonRow(
+            compactButton("Stop command", ButtonKind.DANGER) {
+                terminalProcess?.destroyForcibly()
+                appendTerminal("(stop requested)")
+            },
+            compactButton("Clear output") { terminalOutput.text = "" },
+        ))
     }
 
     private fun appendTerminal(line: String) {
@@ -769,30 +850,33 @@ class MainActivity : ComponentActivity() {
 
 
     private fun appsCard(): View = card("Apps (PHP, WordPress, Node, Python)") {
-        addView(bodyText(
+        addView(mutedText(
             "Each app gets its own folder, port, environment, and log. " +
                 "Runtimes install inside Ubuntu only when you tap install " +
                 "(downloads can be tens of MB; use Wi-Fi)."
         ))
-        appsStatus = bodyText("")
+        appsStatus = mutedText("")
         addView(appsStatus)
-        listOf("PHP", "Node.js", "Python").forEach { runtime ->
-            addView(actionButton("Install $runtime runtime") {
-                installRuntime(runtime)
-            })
-        }
+        addView(sectionTitle("Install a runtime"))
+        addView(mutedText("Only needed once per runtime."))
+        addView(buttonRow(
+            *listOf("PHP", "Node.js", "Python").map { runtime ->
+                compactButton(runtime) { installRuntime(runtime) }
+            }.toTypedArray()
+        ))
+        addView(sectionTitle("New app"))
         val nameInput = EditText(context).styled().apply {
             hint = "App name, e.g. my-app"
             setSingleLine(true)
         }
         addView(nameInput)
-        val typeLabel = bodyText("Type: $selectedAppType (tap to change)")
+        val typeLabel = bodyText("Type: $selectedAppType")
         addView(typeLabel)
-        addView(actionButton("Change type") {
+        addView(actionButton("Change app type") {
             val index = AppManager.TYPES.indexOf(selectedAppType)
             selectedAppType =
                 AppManager.TYPES[(index + 1) % AppManager.TYPES.size]
-            typeLabel.text = "Type: $selectedAppType (tap to change)"
+            typeLabel.text = "Type: $selectedAppType"
         })
         val portInput = EditText(context).styled().apply {
             hint = "Port, e.g. 8081"
@@ -869,69 +953,87 @@ class MainActivity : ComponentActivity() {
         appsList.removeAllViews()
         val apps = AppManager.listApps(this)
         if (apps.isEmpty()) {
-            appsList.addView(bodyText("No apps yet. Create one above."))
+            appsList.addView(emptyState(
+                "No apps yet. Install a runtime above, then create " +
+                    "an app with its own folder and port."
+            ))
             return
         }
         apps.forEach { app ->
             val running = AppManager.isRunning(app.name)
-            appsList.addView(bodyText(
-                (if (running) "● " else "○ ") +
-                    "${app.name} · ${app.type} · port ${app.port}\n" +
-                    "Folder: ${AppManager.guestDir(app)}\n" +
-                    WebServer.addressLines(app.port)
+            val row = rowCard(
+                title = app.name,
+                pillText = if (running) "● Running" else "○ Stopped",
+                pillOk = running,
+                supporting = "${app.type} · port ${app.port}\n" +
+                    "${AppManager.guestDir(app)}\n" +
+                    WebServer.addressLines(app.port),
+                monoSupporting = true,
+            )
+            row.addView(buttonRow(
+                compactButton("Start", ButtonKind.PRIMARY) {
+                    appsStatus.text = AppManager.startApp(this@MainActivity, app)
+                    refreshApps()
+                },
+                compactButton("Stop", ButtonKind.DANGER) {
+                    appsStatus.text = AppManager.stopApp(app.name)
+                    refreshApps()
+                },
             ))
-            appsList.addView(actionButton("Start ${app.name}") {
-                appsStatus.text = AppManager.startApp(this@MainActivity, app)
-                refreshApps()
-            })
-            appsList.addView(actionButton("Stop ${app.name}") {
-                appsStatus.text = AppManager.stopApp(app.name)
-                refreshApps()
-            })
-            appsList.addView(actionButton("Log ${app.name}") {
-                AlertDialog.Builder(this@MainActivity)
-                    .setTitle("${app.name} log")
-                    .setMessage(AppManager.log(app.name).ifBlank { "(no log yet)" })
-                    .setPositiveButton("Close", null)
-                    .show()
-            })
-            appsList.addView(actionButton("Delete ${app.name}") {
-                AlertDialog.Builder(this@MainActivity)
-                    .setTitle("Delete app ${app.name}?")
-                    .setMessage(
-                        "Stops the app and removes it from the list. " +
-                            "Its folder ${AppManager.guestDir(app)} stays " +
-                            "until you delete it in Files."
-                    )
-                    .setNegativeButton("Cancel", null)
-                    .setPositiveButton("Delete") { _, _ ->
-                        AppManager.deleteApp(this@MainActivity, app.name)
-                        refreshApps()
-                    }
-                    .show()
-            })
+            row.addView(buttonRow(
+                compactButton("Log") {
+                    AlertDialog.Builder(this@MainActivity)
+                        .setTitle("${app.name} log")
+                        .setMessage(
+                            AppManager.log(app.name).ifBlank { "(no log yet)" }
+                        )
+                        .setPositiveButton("Close", null)
+                        .show()
+                },
+                compactButton("Delete", ButtonKind.DANGER) {
+                    AlertDialog.Builder(this@MainActivity)
+                        .setTitle("Delete app ${app.name}?")
+                        .setMessage(
+                            "Stops the app and removes it from the list. " +
+                                "Its folder ${AppManager.guestDir(app)} stays " +
+                                "until you delete it in Files."
+                        )
+                        .setNegativeButton("Cancel", null)
+                        .setPositiveButton("Delete") { _, _ ->
+                            AppManager.deleteApp(this@MainActivity, app.name)
+                            refreshApps()
+                        }
+                        .show()
+                },
+            ))
+            appsList.addView(row)
         }
     }
 
 
 
     private fun filesCard(): View = card("Files") {
-        addView(bodyText(
+        addView(mutedText(
             "Files inside Ubuntu. Upload and download use the system " +
                 "file picker. Deleting asks first, with size shown."
         ))
-        filesPathLabel = bodyText(filesGuestPath)
+        filesPathLabel = bodyText(filesGuestPath).apply {
+            typeface = Typeface.MONOSPACE
+            textSize = 13f
+            background = rounded(cSurfaceVariant, 12)
+            setPadding(dp(14), dp(10), dp(14), dp(10))
+        }
         addView(filesPathLabel)
-        filesStatus = bodyText("")
+        filesStatus = mutedText("")
         addView(filesStatus)
-        addView(actionButton("Up one folder") {
+        val upButton = compactButton("Up") {
             val parent = java.io.File(filesGuestPath).parent
             if (parent != null) {
                 filesGuestPath = parent
                 refreshFiles()
             }
         })
-        addView(actionButton("Upload file here") {
+        val uploadButton = compactButton("Upload", ButtonKind.PRIMARY) {
             val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
                 addCategory(Intent.CATEGORY_OPENABLE)
                 type = "*/*"
@@ -939,7 +1041,7 @@ class MainActivity : ComponentActivity() {
             @Suppress("DEPRECATION")
             startActivityForResult(intent, REQUEST_UPLOAD)
         })
-        addView(actionButton("New folder") {
+        val newFolderButton = compactButton("New folder") {
             val input = EditText(this@MainActivity).styled().apply { hint = "Folder name" }
             AlertDialog.Builder(this@MainActivity)
                 .setTitle("New folder in $filesGuestPath")
@@ -961,6 +1063,7 @@ class MainActivity : ComponentActivity() {
                 }
                 .show()
         })
+        addView(buttonRow(upButton, uploadButton, newFolderButton))
         filesList = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
         }
@@ -977,7 +1080,10 @@ class MainActivity : ComponentActivity() {
             }
         filesList.removeAllViews()
         if (!RootfsManager.isInstalled(this)) {
-            filesList.addView(bodyText("Install Ubuntu first (Settings page)."))
+            filesList.addView(emptyState(
+                "Ubuntu is not installed yet. Install it from " +
+                    "More > Settings, then your files appear here."
+            ))
             return
         }
         val dir = FileManager.resolve(this, filesGuestPath)
@@ -986,27 +1092,73 @@ class MainActivity : ComponentActivity() {
                 .thenBy { it.name.lowercase() }
         ) ?: emptyList()
         if (entries.isEmpty()) {
-            filesList.addView(bodyText("This folder is empty."))
+            filesList.addView(emptyState(
+                "This folder is empty. Upload a file or create a folder above."
+            ))
             return
         }
-        entries.take(100).forEach { file ->
+        entries.take(100).forEachIndexed { index, file ->
             val guest = FileManager.guestPathOf(this, file)
-            val label = if (file.isDirectory) {
-                "📁 ${file.name}/"
-            } else {
-                "${file.name} (${FileManager.humanSize(file.length())})"
-            }
-            filesList.addView(actionButton(label) {
+            if (index > 0) filesList.addView(divider())
+            filesList.addView(LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                isClickable = true
+                isFocusable = true
+                contentDescription = file.name
+                setPadding(dp(4), dp(12), dp(4), dp(12))
+                setOnClickListener {
+                    if (file.isDirectory) {
+                        filesGuestPath = guest
+                        refreshFiles()
+                    } else {
+                        fileActions(file, guest)
+                    }
+                }
+                addView(ImageView(context).apply {
+                    setImageResource(
+                        if (file.isDirectory) {
+                            R.drawable.ic_nav_files
+                        } else {
+                            R.drawable.ic_file
+                        }
+                    )
+                    setColorFilter(
+                        if (file.isDirectory) cAccentText else cMuted
+                    )
+                    layoutParams = LinearLayout.LayoutParams(dp(24), dp(24))
+                })
+                addView(LinearLayout(context).apply {
+                    orientation = LinearLayout.VERTICAL
+                    layoutParams = LinearLayout.LayoutParams(
+                        0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f,
+                    ).apply { marginStart = dp(12) }
+                    addView(TextView(context).apply {
+                        text = file.name
+                        textSize = 15f
+                        setTextColor(cText)
+                    })
+                    addView(TextView(context).apply {
+                        text = if (file.isDirectory) {
+                            "Folder"
+                        } else {
+                            FileManager.humanSize(file.length())
+                        }
+                        textSize = 12.5f
+                        setTextColor(cMuted)
+                    })
+                })
                 if (file.isDirectory) {
-                    filesGuestPath = guest
-                    refreshFiles()
-                } else {
-                    fileActions(file, guest)
+                    addView(ImageView(context).apply {
+                        setImageResource(R.drawable.ic_chevron)
+                        setColorFilter(cMuted)
+                        layoutParams = LinearLayout.LayoutParams(dp(20), dp(20))
+                    })
                 }
             })
         }
         if (entries.size > 100) {
-            filesList.addView(bodyText(
+            filesList.addView(mutedText(
                 "Showing first 100 of ${entries.size} entries."
             ))
         }
@@ -1206,15 +1358,16 @@ class MainActivity : ComponentActivity() {
 
 
     private fun databasesCard(): View = card("Databases") {
-        addView(bodyText(
+        addView(mutedText(
             "SQLite is ready with PHP/Python. MariaDB and PostgreSQL " +
                 "install on demand (large downloads, more RAM). Running " +
                 "MariaDB and PostgreSQL together on a small phone can " +
                 "make it slow or hot; start only what you need. " +
                 "Databases listen on this phone only by default."
         ))
-        dbStatus = bodyText("")
+        dbStatus = mutedText("")
         addView(dbStatus)
+        addView(sectionTitle("Database name and password"))
         val nameInput = EditText(context).styled().apply {
             hint = "Database / user name, e.g. myapp"
             setSingleLine(true)
@@ -1230,6 +1383,7 @@ class MainActivity : ComponentActivity() {
         fun dbName(): String =
             nameInput.text.toString().trim().lowercase()
                 .filter { it.isLetterOrDigit() || it == '_' }
+        addView(sectionTitle("SQLite"))
         addView(actionButton("Create SQLite database") {
             val name = dbName()
             if (name.isEmpty()) {
@@ -1246,6 +1400,7 @@ class MainActivity : ComponentActivity() {
                 )
             }
         })
+        addView(sectionTitle("MariaDB"))
         addView(actionButton("Install MariaDB") {
             runUbuntuLong(
                 "Install MariaDB",
@@ -1302,6 +1457,7 @@ class MainActivity : ComponentActivity() {
                 dbStatus, timeoutSeconds = 300,
             )
         })
+        addView(sectionTitle("PostgreSQL"))
         addView(actionButton("Install PostgreSQL") {
             runUbuntuLong(
                 "Install PostgreSQL",
@@ -1361,7 +1517,7 @@ class MainActivity : ComponentActivity() {
                 dbStatus, timeoutSeconds = 300,
             )
         })
-        addView(bodyText(
+        addView(mutedText(
             "Exports land in /root/backups inside Ubuntu; download " +
                 "them from the Files page. Put an import file at the " +
                 "same path first."
@@ -1370,15 +1526,16 @@ class MainActivity : ComponentActivity() {
 
 
     private fun networkCard(): View = card("Network") {
-        addView(bodyText(
+        addView(mutedText(
             "Your server is on the local network by default:\n" +
                 WebServer.addressLines(ServerState.webPort(this@MainActivity)) +
                 "\nNothing is open to the internet until you set up a " +
                 "tunnel or port forwarding below. The admin dashboard " +
                 "and SSH are never opened to the internet by default."
         ))
-        networkStatus = bodyText("")
+        networkStatus = mutedText("")
         addView(networkStatus)
+        addView(sectionTitle("Public access check"))
         addView(actionButton("Check public IP / CGNAT hint") {
             networkStatus.text = "Checking public IP…"
             Thread {
@@ -1402,8 +1559,9 @@ class MainActivity : ComponentActivity() {
                 }
             }.apply { isDaemon = true; start() }
         })
-        addView(bodyText(
-            "Port forwarding: in your router, forward a high port " +
+        addView(sectionTitle("Port forwarding"))
+        addView(mutedText(
+            "In your router, forward a high port " +
                 "(for example 8080) to this phone's local IP and the " +
                 "same port. Give the phone a fixed local IP in the " +
                 "router (DHCP reservation) so it does not change. " +
@@ -1435,8 +1593,9 @@ class MainActivity : ComponentActivity() {
                 }.apply { isDaemon = true; start() }
             }
         })
-        addView(bodyText(
-            "Cloudflare Tunnel: create a tunnel in your own Cloudflare " +
+        addView(sectionTitle("Cloudflare Tunnel"))
+        addView(mutedText(
+            "Create a tunnel in your own Cloudflare " +
                 "account, copy its token, paste it below. The token is " +
                 "stored only on this phone and never shown in logs."
         ))
@@ -1473,8 +1632,9 @@ class MainActivity : ComponentActivity() {
             runUbuntuLong("Stop tunnel", "pkill cloudflared; echo stopped",
                 networkStatus, timeoutSeconds = 60)
         })
-        addView(bodyText(
-            "SSH: key login only, password login off, local network " +
+        addView(sectionTitle("SSH"))
+        addView(mutedText(
+            "Key login only, password login off, local network " +
                 "only, port 2222. Paste your public key, then connect " +
                 "with: ssh -p 2222 root@<phone-local-IP>"
         ))
@@ -1510,8 +1670,9 @@ class MainActivity : ComponentActivity() {
             runUbuntuLong("Stop SSH", "pkill sshd; echo stopped",
                 networkStatus, timeoutSeconds = 60)
         })
-        addView(bodyText(
-            "Local domains: on your own devices you can add entries " +
+        addView(sectionTitle("Local domains"))
+        addView(mutedText(
+            "On your own devices you can add entries " +
                 "like \"192.168.1.50 mysite.local\" to the hosts file, " +
                 "or set a local DNS record in your router pointing to " +
                 "this phone. DroidHost cannot change other devices' " +
@@ -1521,14 +1682,14 @@ class MainActivity : ComponentActivity() {
 
 
     private fun backupCard(): View = card("Backup") {
-        addView(bodyText(
+        addView(mutedText(
             "Local backup packs your websites (/var/www), app folders, " +
                 "and database exports (/root/backups) into one ZIP you " +
                 "save through the system file picker. Restore unpacks " +
                 "a backup ZIP you pick. Nothing leaves the phone unless " +
                 "you save it somewhere."
         ))
-        backupStatus = bodyText("")
+        backupStatus = mutedText("")
         addView(backupStatus)
         addView(actionButton("Create backup ZIP") {
             if (!RootfsManager.isInstalled(this@MainActivity)) {
@@ -1593,7 +1754,7 @@ class MainActivity : ComponentActivity() {
                 prefs.edit().putBoolean("crash_reports", checked).apply()
             }
         })
-        addView(bodyText(
+        addView(mutedText(
             "Updates are manual: DroidHost never installs an update " +
                 "without your approval. Check the project page for " +
                 "new versions and back up before updating."
@@ -1639,6 +1800,8 @@ class MainActivity : ComponentActivity() {
             setTextIsSelectable(true)
             typeface = Typeface.MONOSPACE
             textSize = 12f
+            background = rounded(cSurfaceVariant, 12)
+            setPadding(dp(14), dp(12), dp(14), dp(12))
         }
         addView(detailsBody)
     }
@@ -2189,6 +2352,52 @@ class MainActivity : ComponentActivity() {
                 addView(button)
             }
         }
+
+    /** One site/app as a titled block with status pill and actions. */
+    private fun rowCard(
+        title: String,
+        pillText: String,
+        pillOk: Boolean,
+        supporting: String,
+        monoSupporting: Boolean = false,
+    ): LinearLayout = LinearLayout(this).apply {
+        orientation = LinearLayout.VERTICAL
+        background = rounded(cSurfaceVariant, 16)
+        setPadding(dp(16), dp(14), dp(16), dp(14))
+        layoutParams = LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT,
+        ).apply { topMargin = dp(10) }
+        addView(LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            addView(TextView(context).apply {
+                text = title
+                textSize = 16f
+                typeface = Typeface.DEFAULT_BOLD
+                setTextColor(cText)
+                layoutParams = LinearLayout.LayoutParams(
+                    0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f,
+                )
+            })
+            addView(statusPill(pillText).apply {
+                setPill(this, pillText, pillOk)
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                )
+            })
+        })
+        addView(TextView(context).apply {
+            text = supporting
+            textSize = if (monoSupporting) 12.5f else 13.5f
+            if (monoSupporting) typeface = Typeface.MONOSPACE
+            setTextColor(cMuted)
+            setLineSpacing(0f, 1.3f)
+            setPadding(0, dp(6), 0, dp(2))
+            setTextIsSelectable(true)
+        })
+    }
 
     private fun EditText.styled(): EditText = apply {
         background = rounded(cSurface, 12, cOutline)
