@@ -12,30 +12,49 @@ import android.os.Build
 import android.os.IBinder
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
+import java.util.concurrent.Executors
+import java.util.concurrent.ScheduledExecutorService
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * Foreground service that owns long-running Stage 0 work.
  *
- * It keeps the notification + Stop action, and (step 0.5) owns the
- * Ubuntu web-server process so Android sees one user-started service
- * instead of a loose child process. The web server is local-network
- * only; nothing here opens it to the internet.
+ * Steps 0.6-0.8: while this service runs it health-checks the web
+ * server every 45 seconds, records uptime/last check/restarts/death
+ * reason, and auto-restarts a dead web server with the bounded
+ * backoff policy from the Rust core. User intent ("desired") is kept
+ * separate from observed state: a server the user stopped is never
+ * revived, including after a phone restart. The web server is
+ * local-network only; nothing here opens it to the internet.
  */
 class ServerForegroundService : Service() {
 
     @Volatile
     private var webProcess: Process? = null
 
-    @Volatile
-    private var webLogThread: Thread? = null
+    private val webStarting = AtomicBoolean(false)
+    private val restartScheduled = AtomicBoolean(false)
+    private val restartAttempts = AtomicInteger(0)
 
-    private val webStarting = java.util.concurrent.atomic.AtomicBoolean(false)
+    /** True only while handling an explicit user Stop. */
+    @Volatile
+    private var userStopping = false
+
+    @Volatile
+    private var lastHealthOk: Boolean? = null
+
+    private var supervisor: ScheduledExecutorService? = null
 
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
             ACTION_STOP -> {
+                userStopping = true
+                ServerState.setWebDesired(this, false)
+                SupervisorLog.append(this, "User stopped DroidHost service and web server.")
                 stopWebServer("Stopped by user.")
                 ServerState.setRunning(this, false)
                 stopForeground(STOP_FOREGROUND_REMOVE)
@@ -43,27 +62,176 @@ class ServerForegroundService : Service() {
                 return START_NOT_STICKY
             }
             ACTION_START_WEB -> {
+                userStopping = false
+                ServerState.setWebDesired(this, true)
+                val recovery = intent.getBooleanExtra(EXTRA_RECOVERY, false)
+                if (recovery) {
+                    ServerState.setRecoveryResult(
+                        this,
+                        "Restoring web server after restart…",
+                    )
+                    SupervisorLog.append(
+                        this,
+                        "Recovery: web server was running before restart, restoring it.",
+                    )
+                }
                 startForegroundWithNotification(web = true)
-                startWebServer()
+                ensureSupervisor()
+                startWebServer(recovery = recovery)
                 return START_STICKY
             }
             ACTION_STOP_WEB -> {
+                userStopping = true
+                ServerState.setWebDesired(this, false)
+                SupervisorLog.append(this, "User stopped web server.")
                 stopWebServer("Web server stopped by user.")
                 startForegroundWithNotification(web = false)
                 return START_STICKY
             }
             else -> {
-                startForegroundWithNotification(web = webProcess?.isAlive == true)
+                // Plain start, sticky restart after a system kill, or
+                // app reopen: match reality. If the user wanted the
+                // web server running, adopt it if it still answers or
+                // bring it back; if they stopped it, leave it stopped.
+                userStopping = false
+                val desired = ServerState.isWebDesired(this)
+                startForegroundWithNotification(
+                    web = desired || webProcess?.isAlive == true,
+                )
+                ensureSupervisor()
+                if (desired && RootfsManager.isInstalled(this)) {
+                    SupervisorLog.append(
+                        this,
+                        "Service (re)started with web server desired; checking/adopting it.",
+                    )
+                    startWebServer(recovery = false)
+                }
                 return START_STICKY
             }
         }
     }
 
     override fun onDestroy() {
-        stopWebServer("Service destroyed.")
+        supervisor?.shutdownNow()
+        supervisor = null
+        if (!userStopping) {
+            // System kill / swipe: do not kill the web process here.
+            // If it survives, the next start adopts it; if not, the
+            // supervisor or boot recovery brings it back because the
+            // user's desired state is still "running".
+            SupervisorLog.append(
+                this,
+                "Service destroyed without user stop; web desired=" +
+                    ServerState.isWebDesired(this) + ".",
+            )
+        }
         ServerState.setRunning(this, false)
         super.onDestroy()
     }
+
+    // -- Supervisor ---------------------------------------------------
+
+    private fun ensureSupervisor() {
+        if (supervisor != null) return
+        supervisor = Executors.newSingleThreadScheduledExecutor { runnable ->
+            Thread(runnable, "droidhost-supervisor").apply { isDaemon = true }
+        }.also { executor ->
+            executor.scheduleWithFixedDelay(
+                { runCatching { healthCheck() } },
+                HEALTH_FIRST_DELAY_SECONDS,
+                HEALTH_INTERVAL_SECONDS,
+                TimeUnit.SECONDS,
+            )
+        }
+    }
+
+    private fun healthCheck() {
+        if (!ServerState.isWebDesired(this) || userStopping) return
+        val port = WebServer.findRunningPort()
+        val now = System.currentTimeMillis()
+        ServerState.setWebLastCheck(this, now, port != null)
+        if (port != null) {
+            ServerState.setWebPort(this, port)
+            ServerState.setWebRunning(this, true)
+            if (ServerState.webStartedAt(this) == 0L) {
+                ServerState.setWebStartedAt(this, now)
+            }
+            if (lastHealthOk == false) {
+                SupervisorLog.append(
+                    this,
+                    "Health check OK again on port $port; incident over.",
+                )
+            }
+            lastHealthOk = true
+            restartAttempts.set(0)
+            return
+        }
+        ServerState.setWebRunning(this, false)
+        if (lastHealthOk != false) {
+            val reason = "Health check: web server not answering on " +
+                "ports ${WebServer.CANDIDATE_PORTS.joinToString()}."
+            ServerState.setWebDeathReason(this, reason)
+            SupervisorLog.append(this, "Web server died. $reason")
+        }
+        lastHealthOk = false
+        scheduleRestart()
+    }
+
+    private fun scheduleRestart() {
+        if (userStopping || !ServerState.isWebDesired(this)) return
+        if (!restartScheduled.compareAndSet(false, true)) return
+        val attempt = restartAttempts.incrementAndGet()
+        val delay = NativeCore.restartDelaySeconds(attempt)
+        if (delay == null) {
+            restartScheduled.set(false)
+            val reason = "Automatic restart gave up after " +
+                "${attempt - 1} attempts. Last death: " +
+                ServerState.webDeathReason(this)
+            ServerState.setWebDeathReason(this, reason)
+            ServerState.setWebLog(this, reason)
+            SupervisorLog.append(this, reason)
+            startForegroundWithNotification(web = false)
+            return
+        }
+        SupervisorLog.append(
+            this,
+            "Scheduling automatic restart attempt $attempt in ${delay}s.",
+        )
+        val executor = supervisor
+        if (executor == null) {
+            restartScheduled.set(false)
+            return
+        }
+        executor.schedule(
+            {
+                restartScheduled.set(false)
+                runCatching {
+                    if (userStopping || !ServerState.isWebDesired(this)) {
+                        return@runCatching
+                    }
+                    if (WebServer.findRunningPort() != null) {
+                        SupervisorLog.append(
+                            this,
+                            "Web server answering again; restart not needed.",
+                        )
+                        lastHealthOk = true
+                        restartAttempts.set(0)
+                        return@runCatching
+                    }
+                    val total = ServerState.incrementWebRestartCount(this)
+                    SupervisorLog.append(
+                        this,
+                        "Automatic restart attempt $attempt (total restarts: $total).",
+                    )
+                    startWebServer(recovery = false)
+                }
+            },
+            delay,
+            TimeUnit.SECONDS,
+        )
+    }
+
+    // -- Web server ---------------------------------------------------
 
     private fun startForegroundWithNotification(web: Boolean) {
         createNotificationChannel()
@@ -81,15 +249,34 @@ class ServerForegroundService : Service() {
         ServerState.setRunning(this, true)
     }
 
-    private fun startWebServer() {
+    private fun startWebServer(recovery: Boolean) {
         if (webProcess?.isAlive == true) {
             ServerState.setWebRunning(this, true)
+            if (recovery) {
+                ServerState.setRecoveryResult(
+                    this,
+                    "Recovered: web server already running on port " +
+                        ServerState.webPort(this) + ".",
+                )
+            }
             return
         }
         if (!webStarting.compareAndSet(false, true)) return
         Thread {
             try {
-                startWebServerChecked()
+                val ok = startWebServerChecked()
+                if (recovery) {
+                    val result = if (ok) {
+                        "Recovered after restart: web server running on port " +
+                            ServerState.webPort(this) + "."
+                    } else {
+                        "Recovery failed after restart: " +
+                            ServerState.webLog(this).lineSequence()
+                                .firstOrNull().orEmpty()
+                    }
+                    ServerState.setRecoveryResult(this, result)
+                    SupervisorLog.append(this, result)
+                }
             } finally {
                 webStarting.set(false)
             }
@@ -100,12 +287,14 @@ class ServerForegroundService : Service() {
      * Probe before spawning: adopt a DroidHost server that is already
      * answering (earlier process still owns the port), skip ports used
      * by other apps with a plain-language note, use the first free one.
+     * Returns true when a DroidHost server is running/adopted.
      */
-    private fun startWebServerChecked() {
+    private fun startWebServerChecked(): Boolean {
         if (!RootfsManager.isInstalled(this)) {
             ServerState.setWebRunning(this, false)
             ServerState.setWebLog(this, "Ubuntu is not installed yet. Install it first.")
-            return
+            SupervisorLog.append(this, "Web start skipped: Ubuntu not installed.")
+            return false
         }
         val notes = mutableListOf<String>()
         var chosenPort: Int? = null
@@ -114,14 +303,25 @@ class ServerForegroundService : Service() {
                 WebServer.PortState.DROIDHOST -> {
                     ServerState.setWebPort(this, port)
                     ServerState.setWebRunning(this, true)
+                    if (ServerState.webStartedAt(this) == 0L) {
+                        ServerState.setWebStartedAt(
+                            this,
+                            System.currentTimeMillis(),
+                        )
+                    }
                     ServerState.setWebLog(
                         this,
                         "Web server was already running on port $port " +
                             "(earlier DroidHost process). Using it; " +
                             "Stop will shut it down.",
                     )
+                    SupervisorLog.append(
+                        this,
+                        "Adopted already-running web server on port $port.",
+                    )
+                    lastHealthOk = true
                     startForegroundWithNotification(web = true)
-                    return
+                    return true
                 }
                 WebServer.PortState.OTHER -> {
                     notes += "Port $port is used by another app, " +
@@ -136,14 +336,13 @@ class ServerForegroundService : Service() {
         val port = chosenPort
         if (port == null) {
             ServerState.setWebRunning(this, false)
-            ServerState.setWebLog(
-                this,
-                (notes + "No free port found. Close the app using " +
-                    "these ports, then try again.").joinToString("\n"),
-            )
-            return
+            val message = (notes + "No free port found. Close the app using " +
+                "these ports, then try again.").joinToString("\n")
+            ServerState.setWebLog(this, message)
+            SupervisorLog.append(this, "Web start failed: no free port.")
+            return false
         }
-        try {
+        return try {
             val process = UbuntuRunner.processBuilder(
                 this,
                 WebServer.guestCommand(this, port),
@@ -151,13 +350,15 @@ class ServerForegroundService : Service() {
             webProcess = process
             ServerState.setWebPort(this, port)
             ServerState.setWebRunning(this, true)
+            ServerState.setWebStartedAt(this, System.currentTimeMillis())
             ServerState.setWebLog(
                 this,
                 (notes + "Starting Ubuntu web server on port $port…")
                     .joinToString("\n"),
             )
+            SupervisorLog.append(this, "Started web server process on port $port.")
             startForegroundWithNotification(web = true)
-            webLogThread = Thread {
+            Thread {
                 val log = StringBuilder(notes.joinToString("\n"))
                 if (notes.isNotEmpty()) log.appendLine()
                 runCatching {
@@ -187,29 +388,45 @@ class ServerForegroundService : Service() {
                         )
                         ServerState.setWebLog(this, log.toString())
                     }
+                    if (!stillUp && !userStopping &&
+                        ServerState.isWebDesired(this)
+                    ) {
+                        val reason = "Web server process ended " +
+                            "unexpectedly (exit code: $code)."
+                        ServerState.setWebDeathReason(this, reason)
+                        SupervisorLog.append(this, reason)
+                        lastHealthOk = false
+                        scheduleRestart()
+                    }
                 }
             }.apply { isDaemon = true; start() }
+            true
         } catch (error: Exception) {
             webProcess = null
             ServerState.setWebRunning(this, false)
-            ServerState.setWebLog(
-                this,
-                "Could not start web server: ${error.javaClass.simpleName}: ${error.message}",
-            )
+            val message = "Could not start web server: " +
+                "${error.javaClass.simpleName}: ${error.message}"
+            ServerState.setWebLog(this, message)
+            SupervisorLog.append(this, message)
+            false
         }
     }
 
     private fun stopWebServer(reason: String) {
         val process = webProcess
         webProcess = null
+        restartAttempts.set(0)
+        restartScheduled.set(false)
+        lastHealthOk = null
         ServerState.setWebRunning(this, false)
+        ServerState.setWebStartedAt(this, 0L)
         process?.destroy()
         // Also stop an adopted/leftover DroidHost web process we do
         // not hold a handle to. Only our own script is matched.
         Thread {
             runCatching {
                 if (process != null &&
-                    !process.waitFor(5, java.util.concurrent.TimeUnit.SECONDS)
+                    !process.waitFor(5, TimeUnit.SECONDS)
                 ) {
                     process.destroyForcibly()
                 }
@@ -217,6 +434,10 @@ class ServerForegroundService : Service() {
             val killed = WebServer.killOwnedWebProcesses()
             if (killed > 0) {
                 ServerState.setWebLog(
+                    this,
+                    "$reason Stopped $killed DroidHost web process(es).",
+                )
+                SupervisorLog.append(
                     this,
                     "$reason Stopped $killed DroidHost web process(es).",
                 )
@@ -238,13 +459,16 @@ class ServerForegroundService : Service() {
             Intent(this, ServerForegroundService::class.java).setAction(ACTION_STOP),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
+        val restarts = ServerState.webRestartCount(this)
         val title = if (web) {
             "DroidHost web server running"
         } else {
             "DroidHost test service running"
         }
         val text = if (web) {
-            "Ubuntu page on port ${ServerState.webPort(this)}, local network only."
+            "Ubuntu page on port ${ServerState.webPort(this)}, local network " +
+                "only. Checked every 45 seconds" +
+                if (restarts > 0) "; auto-restarts so far: $restarts." else "."
         } else {
             "Stage 0 test service. No web server is open."
         }
@@ -252,6 +476,7 @@ class ServerForegroundService : Service() {
             .setSmallIcon(android.R.drawable.stat_sys_upload_done)
             .setContentTitle(title)
             .setContentText(text)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(text))
             .setContentIntent(openIntent)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
@@ -277,8 +502,11 @@ class ServerForegroundService : Service() {
         const val ACTION_STOP = "site.arifrenggy.droidhost.action.STOP"
         const val ACTION_START_WEB = "site.arifrenggy.droidhost.action.START_WEB"
         const val ACTION_STOP_WEB = "site.arifrenggy.droidhost.action.STOP_WEB"
+        private const val EXTRA_RECOVERY = "recovery"
         private const val CHANNEL_ID = "droidhost_server"
         private const val NOTIFICATION_ID = 1001
+        private const val HEALTH_FIRST_DELAY_SECONDS = 20L
+        private const val HEALTH_INTERVAL_SECONDS = 45L
 
         fun start(context: Context) = send(context, ACTION_START)
         fun stop(context: Context) {
@@ -289,6 +517,18 @@ class ServerForegroundService : Service() {
 
         fun startWeb(context: Context) = send(context, ACTION_START_WEB)
         fun stopWeb(context: Context) = send(context, ACTION_STOP_WEB)
+
+        /** Boot/package-replaced recovery of a previously running server. */
+        fun startWebRecovery(context: Context) {
+            val intent = Intent(context, ServerForegroundService::class.java)
+                .setAction(ACTION_START_WEB)
+                .putExtra(EXTRA_RECOVERY, true)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                context.startForegroundService(intent)
+            } else {
+                context.startService(intent)
+            }
+        }
 
         private fun send(context: Context, action: String) {
             val intent = Intent(context, ServerForegroundService::class.java)
