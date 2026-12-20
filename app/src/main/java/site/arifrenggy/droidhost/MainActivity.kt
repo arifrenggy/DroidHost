@@ -944,6 +944,25 @@ class MainActivity : ComponentActivity() {
                     }
                 }.apply { isDaemon = true; start() }
             }
+            REQUEST_RESTORE -> {
+                Thread {
+                    val result = runCatching {
+                        val temp = java.io.File(cacheDir, "restore.zip")
+                        contentResolver.openInputStream(uri)?.use { input ->
+                            temp.outputStream().use { input.copyTo(it) }
+                        } ?: error("no input")
+                        BackupManager.restoreBackup(applicationContext, temp)
+                    }
+                    runOnUiThread {
+                        backupStatus.text = result.fold(
+                            { "Restored $it file(s). Restart your sites/apps." },
+                            { "Restore failed: ${it.message}" },
+                        )
+                        refreshSites()
+                        refreshApps()
+                    }
+                }.apply { isDaemon = true; start() }
+            }
             REQUEST_DOWNLOAD -> {
                 val source = pendingDownload ?: return
                 Thread {
@@ -1171,15 +1190,212 @@ class MainActivity : ComponentActivity() {
         ))
     }
 
+
     private fun networkCard(): View = card("Network") {
         addView(bodyText(
-            "Local network only by default. Tunnel, port forwarding, " +
-                "and SSH controls live here."
+            "Your server is on the local network by default:\n" +
+                WebServer.addressLines(ServerState.webPort(this@MainActivity)) +
+                "\nNothing is open to the internet until you set up a " +
+                "tunnel or port forwarding below. The admin dashboard " +
+                "and SSH are never opened to the internet by default."
+        ))
+        networkStatus = bodyText("")
+        addView(networkStatus)
+        addView(actionButton("Check public IP / CGNAT hint") {
+            networkStatus.text = "Checking public IP…"
+            Thread {
+                val ip = runCatching {
+                    val conn = java.net.URL("https://api.ipify.org")
+                        .openConnection() as java.net.HttpURLConnection
+                    conn.connectTimeout = 5_000
+                    conn.readTimeout = 5_000
+                    conn.inputStream.bufferedReader().readText().trim()
+                }.getOrDefault("")
+                runOnUiThread {
+                    networkStatus.text = if (ip.isEmpty()) {
+                        "Could not check public IP (no internet?)."
+                    } else {
+                        "Public IP seen from internet: $ip\n" +
+                            "Compare it with the WAN IP shown in your " +
+                            "router settings. If they differ, your ISP " +
+                            "likely uses CGNAT and port forwarding will " +
+                            "not work; use Cloudflare Tunnel instead."
+                    }
+                }
+            }.apply { isDaemon = true; start() }
+        })
+        addView(bodyText(
+            "Port forwarding: in your router, forward a high port " +
+                "(for example 8080) to this phone's local IP and the " +
+                "same port. Give the phone a fixed local IP in the " +
+                "router (DHCP reservation) so it does not change. " +
+                "Only forward website ports, never SSH or databases."
+        ))
+        val ddnsInput = EditText(context).apply {
+            hint = "DDNS update URL from your provider (optional)"
+            setSingleLine(true)
+        }
+        addView(ddnsInput)
+        addView(actionButton("Update DDNS now") {
+            val url = ddnsInput.text.toString().trim()
+            if (!url.startsWith("https://")) {
+                networkStatus.text = "Paste your provider's https update URL."
+            } else {
+                networkStatus.text = "Updating DDNS…"
+                Thread {
+                    val reply = runCatching {
+                        val conn = java.net.URL(url)
+                            .openConnection() as java.net.HttpURLConnection
+                        conn.connectTimeout = 5_000
+                        conn.readTimeout = 5_000
+                        conn.inputStream.bufferedReader().readText()
+                            .take(200)
+                    }.getOrElse { "failed: ${it.message}" }
+                    runOnUiThread {
+                        networkStatus.text = "DDNS provider replied: $reply"
+                    }
+                }.apply { isDaemon = true; start() }
+            }
+        })
+        addView(bodyText(
+            "Cloudflare Tunnel: create a tunnel in your own Cloudflare " +
+                "account, copy its token, paste it below. The token is " +
+                "stored only on this phone and never shown in logs."
+        ))
+        val tokenInput = EditText(context).apply {
+            hint = "Cloudflare Tunnel token"
+            setSingleLine(true)
+            inputType = android.text.InputType.TYPE_CLASS_TEXT or
+                android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD
+        }
+        addView(tokenInput)
+        addView(actionButton("Install cloudflared + start tunnel") {
+            val token = tokenInput.text.toString().trim()
+            if (token.isEmpty()) {
+                networkStatus.text = "Paste your tunnel token first."
+            } else {
+                getSharedPreferences("droidhost_network", MODE_PRIVATE)
+                    .edit().putString("cf_token", token).apply()
+                runUbuntuLong(
+                    "Cloudflare Tunnel",
+                    "if [ ! -x /usr/local/bin/cloudflared ]; then " +
+                        "apt-get update && apt-get install -y curl && " +
+                        "curl -L -o /usr/local/bin/cloudflared " +
+                        "https://github.com/cloudflare/cloudflared/releases/" +
+                        "latest/download/cloudflared-linux-arm64 && " +
+                        "chmod +x /usr/local/bin/cloudflared; fi; " +
+                        "nohup cloudflared tunnel --no-autoupdate run " +
+                        "--token \"$token\" >/root/cloudflared.log 2>&1 & " +
+                        "sleep 5; tail -20 /root/cloudflared.log",
+                    networkStatus, timeoutSeconds = 600,
+                )
+            }
+        })
+        addView(actionButton("Stop tunnel") {
+            runUbuntuLong("Stop tunnel", "pkill cloudflared; echo stopped",
+                networkStatus, timeoutSeconds = 60)
+        })
+        addView(bodyText(
+            "SSH: key login only, password login off, local network " +
+                "only, port 2222. Paste your public key, then connect " +
+                "with: ssh -p 2222 root@<phone-local-IP>"
+        ))
+        val keyInput = EditText(context).apply {
+            hint = "SSH public key (ssh-ed25519 AAAA...)"
+            minLines = 2
+            gravity = Gravity.TOP
+        }
+        addView(keyInput)
+        addView(actionButton("Install + start SSH") {
+            val key = keyInput.text.toString().trim()
+                .replace("'", "").replace("\n", " ")
+            if (!key.startsWith("ssh-") && !key.startsWith("ecdsa-")) {
+                networkStatus.text = "Paste a valid SSH public key first."
+            } else {
+                runUbuntuLong(
+                    "SSH setup",
+                    "apt-get update && DEBIAN_FRONTEND=noninteractive " +
+                        "apt-get install -y openssh-server && " +
+                        "mkdir -p /root/.ssh /run/sshd && chmod 700 /root/.ssh && " +
+                        "echo '$key' > /root/.ssh/authorized_keys && " +
+                        "chmod 600 /root/.ssh/authorized_keys && " +
+                        "ssh-keygen -A && " +
+                        "printf 'Port 2222\nPasswordAuthentication no\n" +
+                        "PermitRootLogin prohibit-password\n' " +
+                        "> /etc/ssh/sshd_config.d/droidhost.conf && " +
+                        "(/usr/sbin/sshd || true) && echo SSH listening on 2222",
+                    networkStatus, timeoutSeconds = 900,
+                )
+            }
+        })
+        addView(actionButton("Stop SSH") {
+            runUbuntuLong("Stop SSH", "pkill sshd; echo stopped",
+                networkStatus, timeoutSeconds = 60)
+        })
+        addView(bodyText(
+            "Local domains: on your own devices you can add entries " +
+                "like \"192.168.1.50 mysite.local\" to the hosts file, " +
+                "or set a local DNS record in your router pointing to " +
+                "this phone. DroidHost cannot change other devices' " +
+                "DNS for you."
         ))
     }
 
+
     private fun backupCard(): View = card("Backup") {
-        addView(bodyText("Local backup and restore live here."))
+        addView(bodyText(
+            "Local backup packs your websites (/var/www), app folders, " +
+                "and database exports (/root/backups) into one ZIP you " +
+                "save through the system file picker. Restore unpacks " +
+                "a backup ZIP you pick. Nothing leaves the phone unless " +
+                "you save it somewhere."
+        ))
+        backupStatus = bodyText("")
+        addView(backupStatus)
+        addView(actionButton("Create backup ZIP") {
+            if (!RootfsManager.isInstalled(this@MainActivity)) {
+                backupStatus.text = "Install Ubuntu first."
+            } else {
+                backupStatus.text = "Packing backup…"
+                Thread {
+                    val result = runCatching {
+                        val zip = java.io.File(cacheDir, "droidhost-backup.zip")
+                        BackupManager.createBackup(applicationContext, zip)
+                        zip
+                    }
+                    runOnUiThread {
+                        result.fold(
+                            { zip ->
+                                pendingDownload = zip
+                                backupStatus.text =
+                                    "Backup packed (${FileManager.humanSize(zip.length())}). " +
+                                        "Choose where to save it."
+                                val intent = Intent(Intent.ACTION_CREATE_DOCUMENT)
+                                    .apply {
+                                        addCategory(Intent.CATEGORY_OPENABLE)
+                                        type = "application/zip"
+                                        putExtra(
+                                            Intent.EXTRA_TITLE,
+                                            "droidhost-backup.zip",
+                                        )
+                                    }
+                                @Suppress("DEPRECATION")
+                                startActivityForResult(intent, REQUEST_DOWNLOAD)
+                            },
+                            { backupStatus.text = "Backup failed: ${it.message}" },
+                        )
+                    }
+                }.apply { isDaemon = true; start() }
+            }
+        })
+        addView(actionButton("Restore backup ZIP") {
+            val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+                addCategory(Intent.CATEGORY_OPENABLE)
+                type = "application/zip"
+            }
+            @Suppress("DEPRECATION")
+            startActivityForResult(intent, REQUEST_RESTORE)
+        })
     }
 
     private fun settingsCard(): View = card("Settings") {
@@ -1642,6 +1858,7 @@ class MainActivity : ComponentActivity() {
         const val REQUEST_NOTIFICATIONS = 1001
         const val REQUEST_UPLOAD = 1002
         const val REQUEST_DOWNLOAD = 1003
+        const val REQUEST_RESTORE = 1004
         val COLOR_BACKGROUND: Int = Color.rgb(0xF4, 0xF6, 0xF8)
         val COLOR_BORDER: Int = Color.rgb(0xDD, 0xE3, 0xEA)
         val COLOR_TEXT: Int = Color.rgb(0x17, 0x20, 0x2A)
