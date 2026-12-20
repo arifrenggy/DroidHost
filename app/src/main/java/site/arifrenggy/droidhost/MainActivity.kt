@@ -61,6 +61,12 @@ class MainActivity : ComponentActivity() {
     private var ubuntuBusy = false
     private var lastUbuntuLog: String = ""
 
+    private lateinit var filesList: LinearLayout
+    private lateinit var filesPathLabel: TextView
+    private lateinit var filesStatus: TextView
+    private var filesGuestPath = "/root"
+    private var pendingDownload: java.io.File? = null
+
     private lateinit var sitesList: LinearLayout
     private lateinit var siteNameInput: EditText
     private lateinit var siteEditor: EditText
@@ -579,11 +585,246 @@ class MainActivity : ComponentActivity() {
         addView(bodyText("No apps yet."))
     }
 
+
     private fun filesCard(): View = card("Files") {
-        addView(bodyText("Ubuntu files will appear here."))
+        addView(bodyText(
+            "Files inside Ubuntu. Upload and download use the system " +
+                "file picker. Deleting asks first, with size shown."
+        ))
+        filesPathLabel = bodyText(filesGuestPath)
+        addView(filesPathLabel)
+        filesStatus = bodyText("")
+        addView(filesStatus)
+        addView(actionButton("Up one folder") {
+            val parent = java.io.File(filesGuestPath).parent
+            if (parent != null) {
+                filesGuestPath = parent
+                refreshFiles()
+            }
+        })
+        addView(actionButton("Upload file here") {
+            val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+                addCategory(Intent.CATEGORY_OPENABLE)
+                type = "*/*"
+            }
+            @Suppress("DEPRECATION")
+            startActivityForResult(intent, REQUEST_UPLOAD)
+        })
+        addView(actionButton("New folder") {
+            val input = EditText(this@MainActivity).apply { hint = "Folder name" }
+            AlertDialog.Builder(this@MainActivity)
+                .setTitle("New folder in $filesGuestPath")
+                .setView(input)
+                .setNegativeButton("Cancel", null)
+                .setPositiveButton("Create") { _, _ ->
+                    val name = input.text.toString().trim()
+                    val dir = FileManager.resolve(
+                        this@MainActivity, "$filesGuestPath/$name",
+                    )
+                    filesStatus.text = when {
+                        name.isEmpty() || name.contains('/') ->
+                            "Folder name must not be empty or contain /."
+                        dir == null -> "That path is not allowed."
+                        dir.mkdirs() -> "Folder \"$name\" created."
+                        else -> "Could not create folder."
+                    }
+                    refreshFiles()
+                }
+                .show()
+        })
+        filesList = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+        }
+        addView(filesList)
     }
 
-    private fun refreshFiles() { /* filled by file manager slice */ }
+    private fun refreshFiles() {
+        if (!::filesList.isInitialized) return
+        filesPathLabel.text = "Ubuntu path: $filesGuestPath" +
+            if (FileManager.isSystemPath(filesGuestPath)) {
+                "\nSystem folder: changes here can break Ubuntu."
+            } else {
+                ""
+            }
+        filesList.removeAllViews()
+        if (!RootfsManager.isInstalled(this)) {
+            filesList.addView(bodyText("Install Ubuntu first (Settings page)."))
+            return
+        }
+        val dir = FileManager.resolve(this, filesGuestPath)
+        val entries = dir?.listFiles()?.sortedWith(
+            compareByDescending<java.io.File> { it.isDirectory }
+                .thenBy { it.name.lowercase() }
+        ) ?: emptyList()
+        if (entries.isEmpty()) {
+            filesList.addView(bodyText("This folder is empty."))
+            return
+        }
+        entries.take(100).forEach { file ->
+            val guest = FileManager.guestPathOf(this, file)
+            val label = if (file.isDirectory) {
+                "📁 ${file.name}/"
+            } else {
+                "${file.name} (${FileManager.humanSize(file.length())})"
+            }
+            filesList.addView(actionButton(label) {
+                if (file.isDirectory) {
+                    filesGuestPath = guest
+                    refreshFiles()
+                } else {
+                    fileActions(file, guest)
+                }
+            })
+        }
+        if (entries.size > 100) {
+            filesList.addView(bodyText(
+                "Showing first 100 of ${entries.size} entries."
+            ))
+        }
+    }
+
+    private fun fileActions(file: java.io.File, guest: String) {
+        val options = mutableListOf("Download", "Rename", "Delete")
+        if (file.name.lowercase().endsWith(".zip")) options.add(1, "Extract ZIP here")
+        AlertDialog.Builder(this)
+            .setTitle(file.name)
+            .setItems(options.toTypedArray()) { _, which ->
+                when (options[which]) {
+                    "Download" -> {
+                        pendingDownload = file
+                        val intent = Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
+                            addCategory(Intent.CATEGORY_OPENABLE)
+                            type = "application/octet-stream"
+                            putExtra(Intent.EXTRA_TITLE, file.name)
+                        }
+                        @Suppress("DEPRECATION")
+                        startActivityForResult(intent, REQUEST_DOWNLOAD)
+                    }
+                    "Extract ZIP here" -> {
+                        val into = file.parentFile
+                        Thread {
+                            val result = runCatching {
+                                FileManager.extractZip(file, into!!)
+                            }
+                            runOnUiThread {
+                                filesStatus.text = result.fold(
+                                    { "Extracted $it file(s)." },
+                                    { "Extract failed: ${it.message}" },
+                                )
+                                refreshFiles()
+                            }
+                        }.apply { isDaemon = true; start() }
+                    }
+                    "Rename" -> {
+                        val input = EditText(this).apply { setText(file.name) }
+                        AlertDialog.Builder(this)
+                            .setTitle("Rename")
+                            .setView(input)
+                            .setNegativeButton("Cancel", null)
+                            .setPositiveButton("Rename") { _, _ ->
+                                val name = input.text.toString().trim()
+                                val target = java.io.File(file.parentFile, name)
+                                filesStatus.text = when {
+                                    name.isEmpty() || name.contains('/') ->
+                                        "Name must not be empty or contain /."
+                                    target.exists() -> "That name already exists."
+                                    file.renameTo(target) -> "Renamed to \"$name\"."
+                                    else -> "Rename failed."
+                                }
+                                refreshFiles()
+                            }
+                            .show()
+                    }
+                    "Delete" -> {
+                        AlertDialog.Builder(this)
+                            .setTitle("Delete ${file.name}?")
+                            .setMessage(
+                                "Size: ${FileManager.humanSize(file.length())}. " +
+                                    "This cannot be undone."
+                            )
+                            .setNegativeButton("Cancel", null)
+                            .setPositiveButton("Delete") { _, _ ->
+                                filesStatus.text = if (file.delete()) {
+                                    "Deleted ${file.name}."
+                                } else {
+                                    "Delete failed."
+                                }
+                                refreshFiles()
+                            }
+                            .show()
+                    }
+                }
+            }
+            .show()
+    }
+
+    @Deprecated("SAF picker result")
+    override fun onActivityResult(
+        requestCode: Int,
+        resultCode: Int,
+        data: Intent?,
+    ) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (resultCode != RESULT_OK) return
+        val uri = data?.data ?: return
+        when (requestCode) {
+            REQUEST_UPLOAD -> {
+                val name = queryDisplayName(uri) ?: "uploaded-file"
+                val target = FileManager.resolve(
+                    this, "$filesGuestPath/$name",
+                )
+                if (target == null) {
+                    filesStatus.text = "Upload path is not allowed."
+                    return
+                }
+                Thread {
+                    val ok = runCatching {
+                        contentResolver.openInputStream(uri)?.use { input ->
+                            target.outputStream().use { input.copyTo(it) }
+                        } ?: error("no input")
+                    }.isSuccess
+                    runOnUiThread {
+                        filesStatus.text = if (ok) {
+                            "Uploaded \"$name\" to $filesGuestPath."
+                        } else {
+                            "Upload failed."
+                        }
+                        refreshFiles()
+                    }
+                }.apply { isDaemon = true; start() }
+            }
+            REQUEST_DOWNLOAD -> {
+                val source = pendingDownload ?: return
+                Thread {
+                    val ok = runCatching {
+                        contentResolver.openOutputStream(uri)?.use { output ->
+                            source.inputStream().use { it.copyTo(output) }
+                        } ?: error("no output")
+                    }.isSuccess
+                    runOnUiThread {
+                        filesStatus.text = if (ok) {
+                            "Downloaded ${source.name}."
+                        } else {
+                            "Download failed."
+                        }
+                    }
+                }.apply { isDaemon = true; start() }
+            }
+        }
+    }
+
+    private fun queryDisplayName(uri: Uri): String? =
+        contentResolver.query(uri, null, null, null, null)?.use { cursor ->
+            val index = cursor.getColumnIndex(
+                android.provider.OpenableColumns.DISPLAY_NAME
+            )
+            if (index >= 0 && cursor.moveToFirst()) {
+                cursor.getString(index)?.substringAfterLast('/')
+            } else {
+                null
+            }
+        }
+
 
     private fun databasesCard(): View = card("Databases") {
         addView(bodyText("No databases yet."))
@@ -1058,6 +1299,8 @@ class MainActivity : ComponentActivity() {
 
     private companion object {
         const val REQUEST_NOTIFICATIONS = 1001
+        const val REQUEST_UPLOAD = 1002
+        const val REQUEST_DOWNLOAD = 1003
         val COLOR_BACKGROUND: Int = Color.rgb(0xF4, 0xF6, 0xF8)
         val COLOR_BORDER: Int = Color.rgb(0xDD, 0xE3, 0xEA)
         val COLOR_TEXT: Int = Color.rgb(0x17, 0x20, 0x2A)
