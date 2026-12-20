@@ -231,6 +231,7 @@ class MainActivity : ComponentActivity() {
             val item = LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
                 gravity = Gravity.CENTER_HORIZONTAL
+                setPadding(0, dp(2), 0, dp(2))
                 isClickable = true
                 isFocusable = true
                 contentDescription = label
@@ -1032,7 +1033,7 @@ class MainActivity : ComponentActivity() {
                 filesGuestPath = parent
                 refreshFiles()
             }
-        })
+        }
         val uploadButton = compactButton("Upload", ButtonKind.PRIMARY) {
             val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
                 addCategory(Intent.CATEGORY_OPENABLE)
@@ -1040,7 +1041,7 @@ class MainActivity : ComponentActivity() {
             }
             @Suppress("DEPRECATION")
             startActivityForResult(intent, REQUEST_UPLOAD)
-        })
+        }
         val newFolderButton = compactButton("New folder") {
             val input = EditText(this@MainActivity).styled().apply { hint = "Folder name" }
             AlertDialog.Builder(this@MainActivity)
@@ -1062,7 +1063,7 @@ class MainActivity : ComponentActivity() {
                     refreshFiles()
                 }
                 .show()
-        })
+        }
         addView(buttonRow(upButton, uploadButton, newFolderButton))
         filesList = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
@@ -2186,7 +2187,7 @@ class MainActivity : ComponentActivity() {
 
     private fun bodyText(text: String): TextView = TextView(this).apply {
         this.text = text
-        textSize = 14.5f
+        textSize = 14f
         setTextColor(cText)
         setPadding(0, dp(2), 0, dp(6))
         setLineSpacing(0f, 1.3f)
@@ -2194,7 +2195,7 @@ class MainActivity : ComponentActivity() {
 
     private fun mutedText(text: String): TextView = TextView(this).apply {
         this.text = text
-        textSize = 13.5f
+        textSize = 13f
         setTextColor(cMuted)
         setPadding(0, dp(2), 0, dp(6))
         setLineSpacing(0f, 1.3f)
@@ -2272,8 +2273,8 @@ class MainActivity : ComponentActivity() {
         isAllCaps = false
         textSize = if (compact) 13.5f else 15f
         if (kind == ButtonKind.PRIMARY) typeface = Typeface.DEFAULT_BOLD
-        minHeight = dp(if (compact) 44 else 52)
-        minimumHeight = dp(if (compact) 44 else 52)
+        minHeight = dp(if (compact) 48 else 52)
+        minimumHeight = dp(if (compact) 48 else 52)
         setPadding(dp(if (compact) 12 else 16), 0, dp(if (compact) 12 else 16), 0)
         stateListAnimator = null
         elevation = 0f
@@ -2390,7 +2391,7 @@ class MainActivity : ComponentActivity() {
         })
         addView(TextView(context).apply {
             text = supporting
-            textSize = if (monoSupporting) 12.5f else 13.5f
+            textSize = if (monoSupporting) 12.5f else 13f
             if (monoSupporting) typeface = Typeface.MONOSPACE
             setTextColor(cMuted)
             setLineSpacing(0f, 1.3f)
