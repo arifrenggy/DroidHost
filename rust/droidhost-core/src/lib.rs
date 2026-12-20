@@ -50,6 +50,22 @@ pub extern "system" fn Java_site_arifrenggy_droidhost_NativeCore_nativeVersion(
     to_jstring(&mut env, core_version())
 }
 
+/// JNI: restart delay in seconds for a 1-based attempt, or -1 when
+/// the bounded restart budget is exhausted.
+#[no_mangle]
+pub extern "system" fn Java_site_arifrenggy_droidhost_NativeCore_nativeRestartDelaySeconds(
+    _env: JNIEnv,
+    _class: JClass,
+    attempt: jni::sys::jint,
+) -> jni::sys::jlong {
+    if attempt < 0 {
+        return -1;
+    }
+    supervisor::restart_delay_seconds(attempt as u32)
+        .map(|seconds| seconds as jni::sys::jlong)
+        .unwrap_or(-1)
+}
+
 /// JNI: site.arifrenggy.droidhost.NativeCore.nativeHealthCheck()
 #[no_mangle]
 pub extern "system" fn Java_site_arifrenggy_droidhost_NativeCore_nativeHealthCheck(

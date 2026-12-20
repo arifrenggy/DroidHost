@@ -23,6 +23,21 @@ object NativeCore {
         if (loaded) runCatching { nativeHealthCheck() }.getOrElse { "Rust core error: ${it.message}" }
         else "Rust core library not loaded"
 
+    /**
+     * Seconds to wait before automatic restart attempt [attempt]
+     * (1-based), or null when the Rust policy budget is exhausted.
+     * Falls back to the same bounded schedule if the core is absent.
+     */
+    fun restartDelaySeconds(attempt: Int): Long? {
+        if (loaded) {
+            val delay = runCatching { nativeRestartDelaySeconds(attempt) }
+                .getOrDefault(-1L)
+            return if (delay >= 0) delay else null
+        }
+        return listOf(10L, 30L, 60L, 120L, 300L).getOrNull(attempt - 1)
+    }
+
     private external fun nativeVersion(): String
+    private external fun nativeRestartDelaySeconds(attempt: Int): Long
     private external fun nativeHealthCheck(): String
 }
