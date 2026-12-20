@@ -34,11 +34,12 @@ object WebServer {
 
     data class Probe(val port: Int, val state: PortState)
 
-    private fun perlServer(port: Int): String = """
+    private fun perlServer(port: Int, docroot: String): String = """
         use strict;
         use warnings;
         use IO::Socket::INET;
         my ${'$'}port = $port;
+        my ${'$'}docroot = '$docroot';
         my ${'$'}server = IO::Socket::INET->new(
             LocalAddr => '0.0.0.0',
             LocalPort => ${'$'}port,
@@ -60,6 +61,51 @@ object WebServer {
             ${'$'}request = '' unless defined ${'$'}request;
             while (my ${'$'}line = <${'$'}client>) {
                 last if ${'$'}line =~ /^\r?${'$'}/;
+            }
+            my (${'$'}method, ${'$'}path) = split(/\s+/, ${'$'}request);
+            ${'$'}path = '/' unless defined ${'$'}path;
+            ${'$'}path =~ s/\?.*//s;
+            ${'$'}path =~ s/%([0-9a-fA-F]{2})/chr(hex(${'$'}1))/ge;
+            if (${'$'}docroot ne '' && ${'$'}path ne '/__droidhost_health') {
+                my ${'$'}rel = ${'$'}path;
+                ${'$'}rel =~ s#^/+##;
+                ${'$'}rel = 'index.html' if ${'$'}rel eq '';
+                ${'$'}rel .= 'index.html' if ${'$'}rel =~ m#/$#;
+                my ${'$'}safe = (${'$'}rel !~ m#(^|/)\.\.(/|${'$'})#);
+                my ${'$'}file = "${'$'}docroot/${'$'}rel";
+                ${'$'}file = "${'$'}file/index.html" if ${'$'}safe && -d ${'$'}file;
+                if (${'$'}safe && -f ${'$'}file && open(my ${'$'}sf, '<', ${'$'}file)) {
+                    binmode(${'$'}sf);
+                    local $/;
+                    my ${'$'}content = <${'$'}sf>;
+                    close(${'$'}sf);
+                    ${'$'}content = '' unless defined ${'$'}content;
+                    my ${'$'}type = 'application/octet-stream';
+                    ${'$'}type = 'text/html; charset=utf-8' if ${'$'}file =~ /\.html?${'$'}/i;
+                    ${'$'}type = 'text/css' if ${'$'}file =~ /\.css${'$'}/i;
+                    ${'$'}type = 'application/javascript' if ${'$'}file =~ /\.js${'$'}/i;
+                    ${'$'}type = 'image/png' if ${'$'}file =~ /\.png${'$'}/i;
+                    ${'$'}type = 'image/jpeg' if ${'$'}file =~ /\.jpe?g${'$'}/i;
+                    ${'$'}type = 'image/svg+xml' if ${'$'}file =~ /\.svg${'$'}/i;
+                    ${'$'}type = 'text/plain; charset=utf-8' if ${'$'}file =~ /\.txt${'$'}/i;
+                    print ${'$'}client "HTTP/1.1 200 OK\r\n"
+                        . "Content-Type: ${'$'}type\r\n"
+                        . "Content-Length: " . length(${'$'}content) . "\r\n"
+                        . "X-DroidHost: stage0\r\n"
+                        . "Connection: close\r\n\r\n"
+                        . ${'$'}content;
+                    close(${'$'}client);
+                    exit 0;
+                }
+                my ${'$'}nf = "<h1>404 Not Found</h1><p>No such file on this DroidHost site.</p>";
+                print ${'$'}client "HTTP/1.1 404 Not Found\r\n"
+                    . "Content-Type: text/html; charset=utf-8\r\n"
+                    . "Content-Length: " . length(${'$'}nf) . "\r\n"
+                    . "X-DroidHost: stage0\r\n"
+                    . "Connection: close\r\n\r\n"
+                    . ${'$'}nf;
+                close(${'$'}client);
+                exit 0;
             }
             my ${'$'}os = 'Ubuntu';
             if (open(my ${'$'}fh, '<', '/etc/os-release')) {
@@ -97,7 +143,8 @@ object WebServer {
     fun prepareScript(context: Context, port: Int): String {
         val guestFile = File(RootfsManager.rootfsDir(context), "root/droidhost-web.pl")
         guestFile.parentFile?.mkdirs()
-        guestFile.writeText(perlServer(port) + "\n")
+        val docroot = SiteManager.guestDocroot(SiteManager.selectedSite(context))
+        guestFile.writeText(perlServer(port, docroot) + "\n")
         return "/root/droidhost-web.pl"
     }
 

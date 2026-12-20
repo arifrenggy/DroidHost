@@ -1,6 +1,7 @@
 package site.arifrenggy.droidhost
 
 import android.Manifest
+import android.app.AlertDialog
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Color
@@ -57,6 +58,12 @@ class MainActivity : ComponentActivity() {
     private var ubuntuBusy = false
     private var lastUbuntuLog: String = ""
 
+    private lateinit var sitesList: LinearLayout
+    private lateinit var siteNameInput: EditText
+    private lateinit var siteEditor: EditText
+    private lateinit var sitesStatus: TextView
+    private var editingSite: String? = null
+
     private lateinit var terminalInput: EditText
     private lateinit var terminalOutput: TextView
     private var terminalProcess: Process? = null
@@ -88,6 +95,7 @@ class MainActivity : ComponentActivity() {
         root.addView(prootCard())
         root.addView(ubuntuCard())
         root.addView(webCard())
+        root.addView(sitesCard())
         root.addView(terminalCard())
         root.addView(detailsCard())
 
@@ -249,6 +257,128 @@ class MainActivity : ComponentActivity() {
     }
 
 
+
+    private fun sitesCard(): View = card("Static websites") {
+        addView(bodyText(
+            "Sites live inside Ubuntu at /var/www. One site is served " +
+                "at a time on the local web port, local network only."
+        ))
+        sitesStatus = bodyText("")
+        addView(sitesStatus)
+        siteNameInput = EditText(context).apply {
+            hint = "New site name, e.g. my-site"
+            setSingleLine(true)
+        }
+        addView(siteNameInput)
+        addView(actionButton("Create site") {
+            val name = siteNameInput.text.toString().trim().lowercase()
+            val error = SiteManager.createSite(this@MainActivity, name)
+            if (error != null) {
+                sitesStatus.text = error
+            } else {
+                siteNameInput.text.clear()
+                sitesStatus.text = "Site \"$name\" created with a starter page."
+                refreshSites()
+            }
+        })
+        sitesList = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+        }
+        addView(sitesList)
+        addView(bodyText("index.html editor (tap Edit on a site first):"))
+        siteEditor = EditText(context).apply {
+            typeface = Typeface.MONOSPACE
+            textSize = 12f
+            minLines = 8
+            gravity = Gravity.TOP
+        }
+        addView(siteEditor)
+        addView(actionButton("Save index.html") {
+            val name = editingSite
+            if (name == null) {
+                sitesStatus.text = "Tap Edit on a site first."
+            } else if (SiteManager.writeIndex(
+                    this@MainActivity, name, siteEditor.text.toString(),
+                )
+            ) {
+                sitesStatus.text =
+                    "Saved index.html for \"$name\". Refresh the browser to see it."
+            } else {
+                sitesStatus.text = "Could not save index.html for \"$name\"."
+            }
+        })
+    }
+
+    private fun refreshSites() {
+        if (!::sitesList.isInitialized) return
+        sitesList.removeAllViews()
+        val sites = SiteManager.listSites(this)
+        val selected = SiteManager.selectedSite(this)
+        val port = ServerState.webPort(this)
+        if (sites.isEmpty()) {
+            sitesList.addView(bodyText("No sites yet. Create one above."))
+            return
+        }
+        sites.forEach { name ->
+            val isSelected = name == selected
+            sitesList.addView(bodyText(
+                (if (isSelected) "● " else "○ ") + name +
+                    if (isSelected) {
+                        "\nServed at:\n" + WebServer.addressLines(port)
+                    } else {
+                        ""
+                    }
+            ))
+            sitesList.addView(actionButton("Serve \"$name\" (start)") {
+                SiteManager.setSelectedSite(this@MainActivity, name)
+                requestNotificationPermissionIfNeeded()
+                // Restart so the server picks up the new docroot.
+                ServerForegroundService.stopWeb(this@MainActivity)
+                refreshHandler.postDelayed({
+                    ServerForegroundService.startWeb(this@MainActivity)
+                    refreshSoon()
+                }, 1_200)
+                sitesStatus.text = "Serving \"$name\" on the local network."
+                refreshSites()
+            })
+            sitesList.addView(actionButton("Stop serving") {
+                ServerForegroundService.stopWeb(this@MainActivity)
+                sitesStatus.text = "Web server stopped."
+                refreshSoon()
+            })
+            sitesList.addView(actionButton("Edit \"$name\" index.html") {
+                editingSite = name
+                siteEditor.setText(SiteManager.readIndex(this@MainActivity, name))
+                sitesStatus.text = "Editing \"$name\" index.html."
+            })
+            sitesList.addView(actionButton("Delete \"$name\"") {
+                AlertDialog.Builder(this@MainActivity)
+                    .setTitle("Delete site \"$name\"?")
+                    .setMessage(
+                        "This permanently deletes /var/www/$name inside Ubuntu."
+                    )
+                    .setNegativeButton("Cancel", null)
+                    .setPositiveButton("Delete") { _, _ ->
+                        if (SiteManager.selectedSite(this@MainActivity) == name) {
+                            ServerForegroundService.stopWeb(this@MainActivity)
+                        }
+                        val ok = SiteManager.deleteSite(this@MainActivity, name)
+                        if (editingSite == name) {
+                            editingSite = null
+                            siteEditor.text.clear()
+                        }
+                        sitesStatus.text = if (ok) {
+                            "Site \"$name\" deleted."
+                        } else {
+                            "Could not delete \"$name\"."
+                        }
+                        refreshSites()
+                    }
+                    .show()
+            })
+        }
+    }
+
     private fun terminalCard(): View = card("Ubuntu terminal") {
         addView(bodyText(
             "Runs one command inside Ubuntu through PRoot. Each command " +
@@ -393,6 +523,7 @@ class MainActivity : ComponentActivity() {
         ubuntuCommandsButton.isEnabled = !ubuntuBusy && installed
         ubuntuDeleteButton.isEnabled = !ubuntuBusy && installed
 
+        refreshSites()
         supervisorBody.text = supervisorLines()
         val webPort = ServerState.webPort(this)
         setPill(webStatus, "● Checking port $webPort…", null)
