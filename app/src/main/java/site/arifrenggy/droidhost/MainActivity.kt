@@ -3,10 +3,15 @@ package site.arifrenggy.droidhost
 import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Color
+import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
+import android.view.Gravity
+import android.view.View
 import android.widget.Button
 import android.widget.CheckBox
 import android.widget.LinearLayout
@@ -18,64 +23,123 @@ import androidx.core.content.ContextCompat
 import java.util.concurrent.Executors
 
 /**
- * Stage 0 test screen.
+ * Stage 0 dashboard-style test screen.
  *
- * Shows device facts, the Rust core health check, the PRoot probe result,
- * and foreground-service start/stop. No web server is opened in this build.
- * Server logic stays out of the UI: Kotlin handles Android lifecycle and
- * permissions, the Rust core will own supervision.
+ * Cards show device facts, Rust core status, test-service controls,
+ * and the PRoot probe. Raw paths and full logs hide behind a details
+ * toggle. No web server is opened in this build; server logic stays
+ * out of the UI (Kotlin = Android lifecycle, Rust = supervision).
  */
 class MainActivity : ComponentActivity() {
 
     private val executor = Executors.newSingleThreadExecutor()
-    private lateinit var statusView: TextView
-    private lateinit var logView: TextView
-    private lateinit var autostartCheck: CheckBox
+
+    private lateinit var deviceBody: TextView
+    private lateinit var batteryWarning: TextView
+    private lateinit var coreStatus: TextView
+    private lateinit var coreBody: TextView
+    private lateinit var serviceStatus: TextView
+    private lateinit var prootStatus: TextView
+    private lateinit var prootBody: TextView
+    private lateinit var detailsBody: TextView
+    private lateinit var detailsToggle: Button
+    private var detailsVisible = false
+    private var lastProbeLog: String = "PRoot probe has not run yet."
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(20), dp(24), dp(20), dp(24))
+            setPadding(dp(16), dp(20), dp(16), dp(24))
+            setBackgroundColor(COLOR_BACKGROUND)
         }
 
-        root.addView(title("DroidHost — Stage 0 test"))
-        root.addView(body(
-            "This build only proves the app shell: device info, Rust core, " +
-                "foreground service, and the PRoot probe. No website is served yet " +
-                "and nothing is opened to the internet."
+        root.addView(header())
+        root.addView(deviceCard())
+        root.addView(coreCard())
+        root.addView(serviceCard())
+        root.addView(prootCard())
+        root.addView(detailsCard())
+
+        setContentView(ScrollView(this).apply {
+            setBackgroundColor(COLOR_BACKGROUND)
+            addView(root)
+        })
+        refresh()
+        runProotProbe()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        if (::deviceBody.isInitialized) refresh()
+    }
+
+    override fun onDestroy() {
+        executor.shutdownNow()
+        super.onDestroy()
+    }
+
+    // -- Sections -----------------------------------------------------
+
+    private fun header(): View = LinearLayout(this).apply {
+        orientation = LinearLayout.VERTICAL
+        setPadding(dp(4), dp(4), dp(4), dp(14))
+        addView(TextView(context).apply {
+            text = "DroidHost"
+            textSize = 28f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(COLOR_TEXT)
+        })
+        addView(TextView(context).apply {
+            text = "Stage 0 test dashboard — no website is served yet"
+            textSize = 14f
+            setTextColor(COLOR_MUTED)
+        })
+    }
+
+    private fun deviceCard(): View = card("Device") {
+        deviceBody = bodyText("")
+        addView(deviceBody)
+        batteryWarning = bodyText("").apply {
+            setTextColor(COLOR_WARNING)
+            visibility = View.GONE
+        }
+        addView(batteryWarning)
+        addView(actionButton("Refresh") { refresh() })
+    }
+
+    private fun coreCard(): View = card("Rust core") {
+        coreStatus = statusPill("")
+        addView(coreStatus)
+        coreBody = bodyText("")
+        addView(coreBody)
+    }
+
+    private fun serviceCard(): View = card("Test service") {
+        serviceStatus = statusPill("")
+        addView(serviceStatus)
+        addView(bodyText(
+            "Foreground service skeleton only. It keeps a notification " +
+                "with a Stop action; it does not serve a website yet."
         ))
-
-        statusView = body("")
-        root.addView(statusView)
-
-        root.addView(button("Refresh device info") { refreshStatus() })
-        root.addView(button("Run PRoot probe") { runProotProbe() })
-        root.addView(button("Start test service") {
+        addView(actionButton("Start test service") {
             requestNotificationPermissionIfNeeded()
-            ServerForegroundService.start(this)
-            appendLog("Start requested. Check the notification shade for the Stop action.")
-            refreshStatus()
+            ServerForegroundService.start(this@MainActivity)
+            refresh()
         })
-        root.addView(button("Stop test service") {
-            ServerForegroundService.stop(this)
-            appendLog("Stop requested.")
-            refreshStatus()
+        addView(actionButton("Stop test service") {
+            ServerForegroundService.stop(this@MainActivity)
+            refresh()
         })
-
-        autostartCheck = CheckBox(this).apply {
-            text = "Start test service after phone restart"
+        addView(CheckBox(context).apply {
+            text = "Start after phone restart"
             isChecked = ServerState.isAutostartEnabled(this@MainActivity)
             setOnCheckedChangeListener { _, checked ->
                 ServerState.setAutostartEnabled(this@MainActivity, checked)
-                appendLog("Autostart after restart: $checked")
             }
-        }
-        root.addView(autostartCheck)
-
-        root.addView(button("Open battery optimization settings") {
-            // Let the user decide; DroidHost must not silently exempt itself.
+        })
+        addView(actionButton("Battery optimization settings") {
             val intent = Intent(
                 Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
                 Uri.parse("package:$packageName"),
@@ -85,50 +149,162 @@ class MainActivity : ComponentActivity() {
                     startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
                 }
         })
-
-        root.addView(title("Log"))
-        logView = body("Ready.")
-        root.addView(logView)
-
-        setContentView(ScrollView(this).apply { addView(root) })
-        refreshStatus()
     }
 
-    override fun onResume() {
-        super.onResume()
-        if (::statusView.isInitialized) refreshStatus()
+    private fun prootCard(): View = card("PRoot probe") {
+        prootStatus = statusPill("Checking…")
+        addView(prootStatus)
+        prootBody = bodyText("")
+        addView(prootBody)
+        addView(actionButton("Run probe again") { runProotProbe() })
     }
 
-    override fun onDestroy() {
-        executor.shutdownNow()
-        super.onDestroy()
+    private fun detailsCard(): View = card("Details") {
+        detailsToggle = actionButton("Show technical details") {
+            detailsVisible = !detailsVisible
+            detailsBody.visibility = if (detailsVisible) View.VISIBLE else View.GONE
+            detailsToggle.text = if (detailsVisible) {
+                "Hide technical details"
+            } else {
+                "Show technical details"
+            }
+        }
+        addView(detailsToggle)
+        detailsBody = bodyText("").apply {
+            visibility = View.GONE
+            setTextIsSelectable(true)
+            typeface = Typeface.MONOSPACE
+            textSize = 12f
+        }
+        addView(detailsBody)
     }
 
-    private fun refreshStatus() {
-        statusView.text = buildString {
-            appendLine("Device")
+    // -- State --------------------------------------------------------
+
+    private fun refresh() {
+        val device = DeviceInfo.snapshot(this)
+        deviceBody.text = buildString {
+            appendLine(device.model)
+            appendLine("${device.androidVersion} · ${device.abi}")
+            appendLine("RAM ${device.ramAvailable} free of ${device.ramTotal}")
+            appendLine("Storage free: ${device.storageAvailable}")
+            appendLine("Battery: ${device.batteryLabel} · ${device.temperatureLabel}")
+            append(
+                "Battery optimization ignored: " +
+                    if (device.batteryOptimizationIgnored) "yes" else "no"
+            )
+        }
+        batteryWarning.visibility = if (device.batteryNeedsCare) View.VISIBLE else View.GONE
+        if (device.batteryNeedsCare) {
+            batteryWarning.text =
+                "Battery is low or hot. Charge and let the phone cool before long tests."
+        }
+
+        val coreLoaded = NativeCore.isLoaded()
+        setPill(coreStatus, if (coreLoaded) "● Loaded" else "● Not loaded", coreLoaded)
+        coreBody.text = "${NativeCore.version()}\n${NativeCore.healthCheck()}"
+
+        val running = ServerState.isRunning(this)
+        setPill(
+            serviceStatus,
+            if (running) "● Running" else "○ Stopped",
+            running,
+        )
+
+        detailsBody.text = buildString {
             appendLine(DeviceInfo.collect(this@MainActivity))
             appendLine()
-            appendLine("Rust core loaded: ${NativeCore.isLoaded()}")
-            appendLine("Rust core version: ${NativeCore.version()}")
-            appendLine("Rust core health: ${NativeCore.healthCheck()}")
-            appendLine()
-            appendLine("Test service running (last known): ${ServerState.isRunning(this@MainActivity)}")
-            append("Autostart after restart: ${ServerState.isAutostartEnabled(this@MainActivity)}")
+            append(lastProbeLog)
         }
     }
 
     private fun runProotProbe() {
-        appendLog("Running PRoot probe...")
+        setPill(prootStatus, "● Checking…", null)
         executor.execute {
             val result = ProotProbe.run(applicationContext)
-            runOnUiThread { appendLog(result.render()) }
+            runOnUiThread {
+                lastProbeLog = result.render()
+                when {
+                    !result.prootPresent -> {
+                        setPill(prootStatus, "● Not bundled yet", false)
+                        prootBody.text =
+                            "PRoot is not inside this build yet, so Ubuntu cannot start. " +
+                                "This is the next Stage 0 step."
+                    }
+                    result.exitCode == 0 -> {
+                        setPill(prootStatus, "● PRoot runs", true)
+                        prootBody.text = result.output.lineSequence().firstOrNull()
+                            ?: "PRoot answered successfully."
+                    }
+                    else -> {
+                        setPill(prootStatus, "● PRoot failed", false)
+                        prootBody.text =
+                            "PRoot is present but did not run cleanly. See technical details."
+                    }
+                }
+                refresh()
+            }
         }
     }
 
-    private fun appendLog(message: String) {
-        logView.text = message
+    // -- Small view helpers -------------------------------------------
+
+    private fun card(title: String, content: LinearLayout.() -> Unit): View =
+        LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = GradientDrawable().apply {
+                setColor(Color.WHITE)
+                cornerRadius = dp(16).toFloat()
+                setStroke(dp(1), COLOR_BORDER)
+            }
+            setPadding(dp(16), dp(14), dp(16), dp(14))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+            ).apply { bottomMargin = dp(12) }
+            addView(TextView(context).apply {
+                text = title
+                textSize = 17f
+                typeface = Typeface.DEFAULT_BOLD
+                setTextColor(COLOR_TEXT)
+                setPadding(0, 0, 0, dp(8))
+            })
+            content()
+        }
+
+    private fun bodyText(text: String): TextView = TextView(this).apply {
+        this.text = text
+        textSize = 14f
+        setTextColor(COLOR_TEXT)
+        setPadding(0, dp(2), 0, dp(6))
+        setLineSpacing(0f, 1.15f)
     }
+
+    private fun statusPill(text: String): TextView = TextView(this).apply {
+        this.text = text
+        textSize = 14f
+        typeface = Typeface.DEFAULT_BOLD
+        gravity = Gravity.START
+        setPadding(0, dp(2), 0, dp(6))
+    }
+
+    private fun setPill(view: TextView, text: String, ok: Boolean?) {
+        view.text = text
+        view.setTextColor(
+            when (ok) {
+                true -> COLOR_OK
+                false -> COLOR_WARNING
+                null -> COLOR_MUTED
+            }
+        )
+    }
+
+    private fun actionButton(text: String, onClick: () -> Unit): Button =
+        Button(this).apply {
+            this.text = text
+            isAllCaps = false
+            setOnClickListener { onClick() }
+        }
 
     private fun requestNotificationPermissionIfNeeded() {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return
@@ -145,27 +321,15 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private fun title(text: String): TextView = TextView(this).apply {
-        this.text = text
-        textSize = 20f
-        setPadding(0, dp(16), 0, dp(8))
-    }
-
-    private fun body(text: String): TextView = TextView(this).apply {
-        this.text = text
-        textSize = 15f
-        setPadding(0, dp(4), 0, dp(8))
-        setTextIsSelectable(true)
-    }
-
-    private fun button(text: String, onClick: () -> Unit): Button = Button(this).apply {
-        this.text = text
-        setOnClickListener { onClick() }
-    }
-
     private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
 
     private companion object {
         const val REQUEST_NOTIFICATIONS = 1001
+        val COLOR_BACKGROUND: Int = Color.rgb(0xF4, 0xF6, 0xF8)
+        val COLOR_BORDER: Int = Color.rgb(0xDD, 0xE3, 0xEA)
+        val COLOR_TEXT: Int = Color.rgb(0x17, 0x20, 0x2A)
+        val COLOR_MUTED: Int = Color.rgb(0x5B, 0x6B, 0x7B)
+        val COLOR_OK: Int = Color.rgb(0x12, 0x7A, 0x3E)
+        val COLOR_WARNING: Int = Color.rgb(0xB3, 0x47, 0x00)
     }
 }

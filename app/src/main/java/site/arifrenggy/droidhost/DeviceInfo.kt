@@ -12,7 +12,34 @@ import android.os.StatFs
 import java.util.Locale
 
 object DeviceInfo {
-    fun collect(context: Context): String {
+    /** Structured device facts for the dashboard UI. */
+    data class Snapshot(
+        val model: String,
+        val androidVersion: String,
+        val abi: String,
+        val ramTotal: String,
+        val ramAvailable: String,
+        val storageAvailable: String,
+        val batteryPercent: Int?,
+        val batteryState: String,
+        val batteryTemperatureC: Float?,
+        val batteryOptimizationIgnored: Boolean,
+        val nativeLibraryDir: String,
+    ) {
+        val batteryLabel: String
+            get() = if (batteryPercent != null) "$batteryPercent%, $batteryState" else "unavailable"
+
+        val temperatureLabel: String
+            get() = batteryTemperatureC?.let { String.format(Locale.US, "%.1f °C", it) }
+                ?: "unavailable"
+
+        /** True when the phone should charge/cool before long tests. */
+        val batteryNeedsCare: Boolean
+            get() = (batteryPercent != null && batteryPercent < 20 && batteryState == "discharging") ||
+                (batteryTemperatureC != null && batteryTemperatureC >= 40f)
+    }
+
+    fun snapshot(context: Context): Snapshot {
         val activityManager = context.getSystemService(ActivityManager::class.java)
         val memory = ActivityManager.MemoryInfo().also { activityManager?.getMemoryInfo(it) }
         val stat = StatFs(Environment.getDataDirectory().path)
@@ -26,35 +53,44 @@ object DeviceInfo {
         val ignoringBatteryOptimization =
             powerManager?.isIgnoringBatteryOptimizations(context.packageName) ?: false
 
-        val batteryPercent = if (level >= 0 && scale > 0) {
-            String.format(Locale.US, "%.0f%%", level * 100f / scale)
-        } else {
-            "unavailable"
-        }
-        val temperature = if (temperatureTenths != Int.MIN_VALUE) {
-            String.format(Locale.US, "%.1f °C", temperatureTenths / 10f)
-        } else {
-            "unavailable"
-        }
-        val charging = when (status) {
-            BatteryManager.BATTERY_STATUS_CHARGING -> "charging"
-            BatteryManager.BATTERY_STATUS_FULL -> "full"
-            BatteryManager.BATTERY_STATUS_DISCHARGING -> "discharging"
-            BatteryManager.BATTERY_STATUS_NOT_CHARGING -> "not charging"
-            else -> "unknown"
-        }
+        return Snapshot(
+            model = "${Build.MANUFACTURER} ${Build.MODEL}",
+            androidVersion = "Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT})",
+            abi = Build.SUPPORTED_ABIS.joinToString(),
+            ramTotal = formatBytes(memory.totalMem),
+            ramAvailable = formatBytes(memory.availMem),
+            storageAvailable = formatBytes(stat.availableBytes),
+            batteryPercent = if (level >= 0 && scale > 0) level * 100 / scale else null,
+            batteryState = when (status) {
+                BatteryManager.BATTERY_STATUS_CHARGING -> "charging"
+                BatteryManager.BATTERY_STATUS_FULL -> "full"
+                BatteryManager.BATTERY_STATUS_DISCHARGING -> "discharging"
+                BatteryManager.BATTERY_STATUS_NOT_CHARGING -> "not charging"
+                else -> "unknown"
+            },
+            batteryTemperatureC = if (temperatureTenths != Int.MIN_VALUE) {
+                temperatureTenths / 10f
+            } else {
+                null
+            },
+            batteryOptimizationIgnored = ignoringBatteryOptimization,
+            nativeLibraryDir = context.applicationInfo.nativeLibraryDir,
+        )
+    }
 
+    fun collect(context: Context): String {
+        val s = snapshot(context)
         return buildString {
-            appendLine("Model: ${Build.MANUFACTURER} ${Build.MODEL}")
-            appendLine("Android: ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT})")
-            appendLine("ABI: ${Build.SUPPORTED_ABIS.joinToString()}")
-            appendLine("RAM total: ${formatBytes(memory.totalMem)}")
-            appendLine("RAM available: ${formatBytes(memory.availMem)}")
-            appendLine("Storage available: ${formatBytes(stat.availableBytes)}")
-            appendLine("Battery: $batteryPercent, $charging")
-            appendLine("Battery temperature: $temperature")
-            appendLine("Battery optimization ignored: $ignoringBatteryOptimization")
-            appendLine("Native library dir: ${context.applicationInfo.nativeLibraryDir}")
+            appendLine("Model: ${s.model}")
+            appendLine("Android: ${s.androidVersion}")
+            appendLine("ABI: ${s.abi}")
+            appendLine("RAM total: ${s.ramTotal}")
+            appendLine("RAM available: ${s.ramAvailable}")
+            appendLine("Storage available: ${s.storageAvailable}")
+            appendLine("Battery: ${s.batteryLabel}")
+            appendLine("Battery temperature: ${s.temperatureLabel}")
+            appendLine("Battery optimization ignored: ${s.batteryOptimizationIgnored}")
+            appendLine("Native library dir: ${s.nativeLibraryDir}")
         }.trimEnd()
     }
 
