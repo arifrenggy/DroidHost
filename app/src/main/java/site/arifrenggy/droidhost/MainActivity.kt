@@ -14,6 +14,7 @@ import android.view.Gravity
 import android.view.View
 import android.widget.Button
 import android.widget.CheckBox
+import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.ProgressBar
 import android.widget.ScrollView
@@ -56,6 +57,10 @@ class MainActivity : ComponentActivity() {
     private var ubuntuBusy = false
     private var lastUbuntuLog: String = ""
 
+    private lateinit var terminalInput: EditText
+    private lateinit var terminalOutput: TextView
+    private var terminalProcess: Process? = null
+
     private lateinit var webStatus: TextView
     private lateinit var webBody: TextView
     private lateinit var supervisorBody: TextView
@@ -83,6 +88,7 @@ class MainActivity : ComponentActivity() {
         root.addView(prootCard())
         root.addView(ubuntuCard())
         root.addView(webCard())
+        root.addView(terminalCard())
         root.addView(detailsCard())
 
         setContentView(ScrollView(this).apply {
@@ -240,6 +246,78 @@ class MainActivity : ComponentActivity() {
             refreshSoon()
         })
         addView(actionButton("Check web server") { refresh() })
+    }
+
+
+    private fun terminalCard(): View = card("Ubuntu terminal") {
+        addView(bodyText(
+            "Runs one command inside Ubuntu through PRoot. Each command " +
+                "starts in /root; cd does not carry to the next command yet."
+        ))
+        terminalInput = EditText(context).apply {
+            hint = "e.g. uname -a"
+            typeface = Typeface.MONOSPACE
+            setSingleLine(true)
+        }
+        addView(terminalInput)
+        addView(actionButton("Run command") { runTerminalCommand() })
+        addView(actionButton("Stop command") {
+            terminalProcess?.destroyForcibly()
+            appendTerminal("(stop requested)")
+        })
+        addView(actionButton("Clear output") { terminalOutput.text = "" })
+        terminalOutput = bodyText("").apply {
+            typeface = Typeface.MONOSPACE
+            textSize = 12f
+            setTextIsSelectable(true)
+        }
+        addView(terminalOutput)
+    }
+
+    private fun appendTerminal(line: String) {
+        runOnUiThread {
+            val current = terminalOutput.text.toString()
+            val next = if (current.isEmpty()) line else current + "\n" + line
+            // Keep the last ~200 lines so output cannot grow forever.
+            terminalOutput.text = next.lineSequence().toList()
+                .takeLast(200).joinToString("\n")
+        }
+    }
+
+    private fun runTerminalCommand() {
+        val command = terminalInput.text.toString().trim()
+        if (command.isEmpty()) return
+        if (!RootfsManager.isInstalled(this)) {
+            appendTerminal("Ubuntu is not installed yet. Install it first.")
+            return
+        }
+        if (terminalProcess?.isAlive == true) {
+            appendTerminal("A command is still running. Stop it first.")
+            return
+        }
+        appendTerminal("\$ $command")
+        terminalInput.text.clear()
+        Thread {
+            try {
+                val process = UbuntuRunner.processBuilder(
+                    applicationContext,
+                    listOf("/bin/sh", "-c", command),
+                ).start()
+                terminalProcess = process
+                process.inputStream.bufferedReader().forEachLine { line ->
+                    appendTerminal(line)
+                }
+                val code = process.waitFor()
+                appendTerminal("(exit code: $code)")
+            } catch (error: Exception) {
+                appendTerminal(
+                    "Could not run command: " +
+                        "${error.javaClass.simpleName}: ${error.message}"
+                )
+            } finally {
+                terminalProcess = null
+            }
+        }.apply { isDaemon = true; start() }
     }
 
     private fun detailsCard(): View = card("Details") {
