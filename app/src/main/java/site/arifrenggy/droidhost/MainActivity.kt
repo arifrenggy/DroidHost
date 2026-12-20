@@ -61,6 +61,10 @@ class MainActivity : ComponentActivity() {
     private var ubuntuBusy = false
     private var lastUbuntuLog: String = ""
 
+    private lateinit var dbStatus: TextView
+    private lateinit var networkStatus: TextView
+    private lateinit var backupStatus: TextView
+
     private lateinit var appsList: LinearLayout
     private lateinit var appsStatus: TextView
     private var selectedAppType = "PHP"
@@ -973,8 +977,198 @@ class MainActivity : ComponentActivity() {
         }
 
 
+
+    /** Run a long Ubuntu command in background, report tail of output. */
+    private fun runUbuntuLong(
+        label: String,
+        script: String,
+        status: TextView,
+        timeoutSeconds: Long = 1_800,
+    ) {
+        if (!RootfsManager.isInstalled(this)) {
+            status.text = "Install Ubuntu first (Settings page)."
+            return
+        }
+        status.text = "$label… keep the app open."
+        Thread {
+            val result = UbuntuRunner.run(
+                applicationContext,
+                listOf("/bin/sh", "-c", script),
+                timeoutSeconds = timeoutSeconds,
+            )
+            runOnUiThread {
+                status.text = if (result.exitCode == 0) {
+                    "$label done.\n" + result.output.takeLast(1_200)
+                } else {
+                    "$label failed (exit ${result.exitCode}).\n" +
+                        result.output.takeLast(1_500)
+                }
+            }
+        }.apply { isDaemon = true; start() }
+    }
+
+
     private fun databasesCard(): View = card("Databases") {
-        addView(bodyText("No databases yet."))
+        addView(bodyText(
+            "SQLite is ready with PHP/Python. MariaDB and PostgreSQL " +
+                "install on demand (large downloads, more RAM). Running " +
+                "MariaDB and PostgreSQL together on a small phone can " +
+                "make it slow or hot; start only what you need. " +
+                "Databases listen on this phone only by default."
+        ))
+        dbStatus = bodyText("")
+        addView(dbStatus)
+        val nameInput = EditText(context).apply {
+            hint = "Database / user name, e.g. myapp"
+            setSingleLine(true)
+        }
+        addView(nameInput)
+        val passInput = EditText(context).apply {
+            hint = "Password for the new database user"
+            setSingleLine(true)
+            inputType = android.text.InputType.TYPE_CLASS_TEXT or
+                android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD
+        }
+        addView(passInput)
+        fun dbName(): String =
+            nameInput.text.toString().trim().lowercase()
+                .filter { it.isLetterOrDigit() || it == '_' }
+        addView(actionButton("Create SQLite database") {
+            val name = dbName()
+            if (name.isEmpty()) {
+                dbStatus.text = "Enter a database name first."
+            } else {
+                runUbuntuLong(
+                    "Create SQLite database",
+                    "mkdir -p /root/databases && python3 -c \"import sqlite3; " +
+                        "sqlite3.connect('/root/databases/$name.db').close(); " +
+                        "print('created /root/databases/$name.db')\" " +
+                        "|| php -r \"new SQLite3('/root/databases/$name.db'); " +
+                        "echo 'created';\"",
+                    dbStatus, timeoutSeconds = 120,
+                )
+            }
+        })
+        addView(actionButton("Install MariaDB") {
+            runUbuntuLong(
+                "Install MariaDB",
+                "apt-get update && DEBIAN_FRONTEND=noninteractive " +
+                    "apt-get install -y mariadb-server && " +
+                    "mkdir -p /run/mysqld && chown mysql:mysql /run/mysqld && " +
+                    "echo MariaDB installed",
+                dbStatus,
+            )
+        })
+        addView(actionButton("Start MariaDB") {
+            runUbuntuLong(
+                "Start MariaDB",
+                "mkdir -p /run/mysqld && chown mysql:mysql /run/mysqld; " +
+                    "(mysqld_safe --user=mysql >/root/mariadb.log 2>&1 &) ; " +
+                    "sleep 5; mysqladmin ping || tail -20 /root/mariadb.log",
+                dbStatus, timeoutSeconds = 180,
+            )
+        })
+        addView(actionButton("Stop MariaDB") {
+            runUbuntuLong("Stop MariaDB", "mysqladmin shutdown; echo stopped",
+                dbStatus, timeoutSeconds = 120)
+        })
+        addView(actionButton("Create MariaDB database + user") {
+            val name = dbName()
+            val pass = passInput.text.toString().replace("'", "")
+            if (name.isEmpty() || pass.isEmpty()) {
+                dbStatus.text = "Enter database name and password."
+            } else {
+                runUbuntuLong(
+                    "Create MariaDB database",
+                    "mysql -e \"CREATE DATABASE IF NOT EXISTS $name; " +
+                        "CREATE USER IF NOT EXISTS '$name'@'localhost' " +
+                        "IDENTIFIED BY '$pass'; GRANT ALL ON $name.* TO " +
+                        "'$name'@'localhost'; FLUSH PRIVILEGES;\" && echo created",
+                    dbStatus, timeoutSeconds = 120,
+                )
+            }
+        })
+        addView(actionButton("Export MariaDB database") {
+            val name = dbName()
+            runUbuntuLong(
+                "Export MariaDB",
+                "mkdir -p /root/backups && mysqldump $name " +
+                    "> /root/backups/$name.sql && ls -lh /root/backups/$name.sql",
+                dbStatus, timeoutSeconds = 300,
+            )
+        })
+        addView(actionButton("Import MariaDB database") {
+            val name = dbName()
+            runUbuntuLong(
+                "Import MariaDB",
+                "mysql $name < /root/backups/$name.sql && echo imported",
+                dbStatus, timeoutSeconds = 300,
+            )
+        })
+        addView(actionButton("Install PostgreSQL") {
+            runUbuntuLong(
+                "Install PostgreSQL",
+                "apt-get update && DEBIAN_FRONTEND=noninteractive " +
+                    "apt-get install -y postgresql && echo PostgreSQL installed",
+                dbStatus,
+            )
+        })
+        addView(actionButton("Start PostgreSQL") {
+            runUbuntuLong(
+                "Start PostgreSQL",
+                "su postgres -c '/usr/lib/postgresql/*/bin/pg_ctl " +
+                    "-D /etc/postgresql/*/main -l /tmp/postgres.log start' " +
+                    "|| service postgresql start || tail -20 /tmp/postgres.log",
+                dbStatus, timeoutSeconds = 180,
+            )
+        })
+        addView(actionButton("Stop PostgreSQL") {
+            runUbuntuLong(
+                "Stop PostgreSQL",
+                "su postgres -c '/usr/lib/postgresql/*/bin/pg_ctl " +
+                    "-D /etc/postgresql/*/main stop' || service postgresql stop; echo stopped",
+                dbStatus, timeoutSeconds = 120,
+            )
+        })
+        addView(actionButton("Create PostgreSQL database + user") {
+            val name = dbName()
+            val pass = passInput.text.toString().replace("'", "")
+            if (name.isEmpty() || pass.isEmpty()) {
+                dbStatus.text = "Enter database name and password."
+            } else {
+                runUbuntuLong(
+                    "Create PostgreSQL database",
+                    "su postgres -c \"psql -c \\\"CREATE USER $name " +
+                        "WITH PASSWORD '$pass';\\\" -c \\\"CREATE DATABASE " +
+                        "$name OWNER $name;\\\"\" && echo created",
+                    dbStatus, timeoutSeconds = 120,
+                )
+            }
+        })
+        addView(actionButton("Export PostgreSQL database") {
+            val name = dbName()
+            runUbuntuLong(
+                "Export PostgreSQL",
+                "mkdir -p /root/backups && su postgres -c " +
+                    "\"pg_dump $name\" > /root/backups/$name-pg.sql && " +
+                    "ls -lh /root/backups/$name-pg.sql",
+                dbStatus, timeoutSeconds = 300,
+            )
+        })
+        addView(actionButton("Import PostgreSQL database") {
+            val name = dbName()
+            runUbuntuLong(
+                "Import PostgreSQL",
+                "su postgres -c \"psql $name\" < /root/backups/$name-pg.sql " +
+                    "&& echo imported",
+                dbStatus, timeoutSeconds = 300,
+            )
+        })
+        addView(bodyText(
+            "Exports land in /root/backups inside Ubuntu; download " +
+                "them from the Files page. Put an import file at the " +
+                "same path first."
+        ))
     }
 
     private fun networkCard(): View = card("Network") {
