@@ -106,6 +106,7 @@ class MainActivity : ComponentActivity() {
     private var selectedProjectDatabase = ""
     private var pendingSourceUri: Uri? = null
     private var pendingSourceName: String = ""
+    private var pendingConfigPassword: String = ""
 
     private lateinit var usageBody: TextView
     private var expandedProject: String? = null
@@ -152,23 +153,35 @@ class MainActivity : ComponentActivity() {
         // metrics, variables and domains are tabs inside a
         // service on the Canvas, like Railway's service panel.
         addPage(content, "Projects") {
+            addView(demoBannerCard())
+            addView(alertsCard())
             addView(webCard())
             addView(usageCard())
+            addView(appStoreCard())
+            addView(controlCenterCard())
+            addView(observabilityCard())
             addView(sharedVariablesCard())
             addView(runtimeInstallCard())
             addView(deviceCard())
         }
         addPage(content, "Canvas") {
+            addView(architectureMapCard())
             addView(canvasCard())
             addView(projectsCard())
             addView(cronCard())
             addView(filesCard())
         }
         addPage(content, "Terminal") { addView(terminalPage()) }
-        addPage(content, "Database") { addView(databasesPageCard()) }
+        addPage(content, "Database") {
+            addView(databasesPageCard())
+            addView(wpToolkitCard())
+        }
         addPage(content, "Pengaturan") {
+            addView(helpCard())
+            addView(opsCenterCard())
             addView(networkCard())
             addView(configCard())
+            addView(auditCard())
             addView(activityCard())
             addView(backupCard())
             addView(settingsCard())
@@ -215,7 +228,10 @@ class MainActivity : ComponentActivity() {
         refresh()
         runProotProbe()
         startFoundation()
-        if (RootfsManager.isInstalled(this)) firstRunSetupIfNeeded()
+        if (RootfsManager.isInstalled(this)) {
+            firstRunSetupIfNeeded()
+            orientationIfNeeded()
+        }
     }
 
     private fun addPage(
@@ -807,6 +823,31 @@ class MainActivity : ComponentActivity() {
                 }
                 @Suppress("DEPRECATION")
                 startActivityForResult(intent, REQUEST_CONFIG_IMPORT)
+            },
+        ))
+        addView(buttonRow(
+            compactButton("Export encrypted", ButtonKind.PRIMARY) {
+                askConfigPassword("Export encrypted config") { password ->
+                    pendingConfigPassword = password
+                    val intent = Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
+                        addCategory(Intent.CATEGORY_OPENABLE)
+                        type = "application/json"
+                        putExtra(Intent.EXTRA_TITLE, "droidhost-config-encrypted.json")
+                    }
+                    @Suppress("DEPRECATION")
+                    startActivityForResult(intent, REQUEST_ENCRYPTED_EXPORT)
+                }
+            },
+            compactButton("Import encrypted") {
+                askConfigPassword("Import encrypted config") { password ->
+                    pendingConfigPassword = password
+                    val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+                        addCategory(Intent.CATEGORY_OPENABLE)
+                        type = "*/*"
+                    }
+                    @Suppress("DEPRECATION")
+                    startActivityForResult(intent, REQUEST_ENCRYPTED_IMPORT)
+                }
             },
         ))
     }
@@ -2368,6 +2409,49 @@ class MainActivity : ComponentActivity() {
                     }
                 }.apply { isDaemon = true; start() }
             }
+            REQUEST_ENCRYPTED_EXPORT -> {
+                val password = pendingConfigPassword
+                pendingConfigPassword = ""
+                Thread {
+                    val ok = runCatching {
+                        contentResolver.openOutputStream(uri)?.use {
+                            it.write(
+                                EncryptedConfig.export(
+                                    applicationContext, password,
+                                ).toByteArray()
+                            )
+                        } ?: error("no output")
+                    }.isSuccess
+                    runOnUiThread {
+                        configStatus.text = if (ok) {
+                            "Encrypted config exported."
+                        } else "Encrypted export failed."
+                        refreshAudit()
+                    }
+                }.apply { isDaemon = true; start() }
+            }
+            REQUEST_ENCRYPTED_IMPORT -> {
+                val password = pendingConfigPassword
+                pendingConfigPassword = ""
+                Thread {
+                    val result = runCatching {
+                        val text = contentResolver
+                            .openInputStream(uri)?.bufferedReader()
+                            ?.readText() ?: error("no input")
+                        EncryptedConfig.import(
+                            applicationContext, text, password,
+                        )
+                    }
+                    runOnUiThread {
+                        configStatus.text = result.fold(
+                            { it },
+                            { "Encrypted import failed: ${it.message}" },
+                        )
+                        refreshProjects(); refreshDatabases()
+                        refreshCron(); refreshActivity(); refreshAudit()
+                    }
+                }.apply { isDaemon = true; start() }
+            }
             REQUEST_DOWNLOAD -> {
                 val source = pendingDownload ?: return
                 Thread {
@@ -2899,6 +2983,462 @@ class MainActivity : ComponentActivity() {
                 .setPositiveButton("OK", null)
                 .show()
         })
+        addView(sectionTitle("Appearance"))
+        addView(buttonRow(
+            compactButton("System") {
+                prefs.edit().putString("theme", "system").apply(); recreate()
+            },
+            compactButton("Light") {
+                prefs.edit().putString("theme", "light").apply(); recreate()
+            },
+            compactButton("Dark") {
+                prefs.edit().putString("theme", "dark").apply(); recreate()
+            },
+        ))
+        addView(mutedText(
+            "Dark theme is designed for night use, not inverted. " +
+                "Bahasa Indonesia / English toggle is above; " +
+                "technical terms stay in English where clearer."
+        ))
+    }
+
+    // -- ServerSaku-inspired ops experience (original implementation) --
+    // Clean-room adaptation: public behavior studied, DroidHost code
+    // and branding are original. Server stays on this phone.
+
+    private lateinit var alertsList: LinearLayout
+    private lateinit var mapBody: TextView
+    private lateinit var opsStatus: TextView
+    private lateinit var auditBody: TextView
+    private lateinit var controlBody: TextView
+
+    private fun demoMode(): Boolean =
+        getSharedPreferences("droidhost_settings", MODE_PRIVATE)
+            .getBoolean("demo_mode", false)
+
+    private fun demoBannerCard(): View = card("Demo mode") {
+        addView(mutedText(
+            "Try the architecture map and canvas with fictional " +
+                "data, without a running server. Demo data is " +
+                "always labelled and never mixed with real status."
+        ))
+        addView(actionButton(
+            if (demoMode()) "Turn demo mode off" else "Try demo data"
+        ) {
+            val prefs = getSharedPreferences("droidhost_settings", MODE_PRIVATE)
+            prefs.edit().putBoolean("demo_mode", !demoMode()).apply()
+            recreate()
+        })
+        if (demoMode()) {
+            addView(statusPill("● Demo mode · fictional data"))
+        }
+    }
+
+    private fun orientationIfNeeded() {
+        val prefs = getSharedPreferences("droidhost_settings", MODE_PRIVATE)
+        if (prefs.getBoolean("onboarding_v1_done", false)) return
+        showOrientation {
+            prefs.edit().putBoolean("onboarding_v1_done", true).apply()
+        }
+    }
+
+    private fun showOrientation(onDone: () -> Unit = {}) {
+        val pages = listOf(
+            "Your phone is the server" to
+                "DroidHost runs Ubuntu on this Android phone " +
+                    "without root, like Railway but on your own " +
+                    "device. Projects, databases, terminal, and " +
+                    "logs live here.",
+            "Create, deploy, watch" to
+                "Use Canvas and ＋ New to create a service, set " +
+                    "variables and domains, deploy staged changes, " +
+                    "then watch deployments, logs, and metrics.",
+            "Honest limits" to
+                "Data stays local unless you add a tunnel. " +
+                    "Android can still kill background work, the " +
+                    "battery can run out, and home internet can " +
+                    "drop. DroidHost reports what happened instead " +
+                    "of promising cloud uptime.",
+        )
+        var index = 0
+        fun show() {
+            val (title, body) = pages[index]
+            AlertDialog.Builder(this)
+                .setTitle("${index + 1}/3 · $title")
+                .setMessage(body)
+                .setNegativeButton("Skip") { _, _ -> onDone() }
+                .setPositiveButton(
+                    if (index == pages.lastIndex) "Start" else "Next"
+                ) { _, _ ->
+                    if (index == pages.lastIndex) onDone()
+                    else { index++; show() }
+                }
+                .show()
+        }
+        show()
+    }
+
+    private fun observabilityCard(): View = card("Observability") {
+        addView(mutedText(
+            "Railway-style observability on one phone: deployments, " +
+                "build steps (runtime installs), deploy logs, " +
+                "metrics, healthchecks, restart policy, resource " +
+                "limits, volumes, cron, usage, and activity. " +
+                "One production environment; no fake regions, " +
+                "scaling, teams, or billing."
+        ))
+        val body = bodyText("")
+        addView(body)
+        addView(actionButton("Refresh observability") {
+            val deployments = DeploymentManager.listAll(this@MainActivity)
+            body.text = buildString {
+                appendLine("Environment: production (this phone)")
+                appendLine("Deployments recorded: ${deployments.size}")
+                deployments.take(5).forEach {
+                    appendLine("- ${it.service}: ${it.action} · ${it.status}")
+                }
+                appendLine("Cron jobs: ${CronJobs.list(this@MainActivity).size}")
+                appendLine("Activity entries: ${ActivityLog.list(this@MainActivity).size}")
+                append("Build log = runtime install output; deploy " +
+                    "log = service Logs tab. Metrics are measured " +
+                    "on-device or labelled unavailable.")
+            }
+            body.textSize = 13f
+        })
+    }
+
+    private fun helpCard(): View = card("Help") {
+        addView(mutedText(
+            "Reopen the first-run orientation, or try fictional " +
+                "demo data from Projects."
+        ))
+        addView(actionButton("Open orientation") { showOrientation() })
+    }
+
+    private fun alertsCard(): View = card("Alerts") {
+        alertsList = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+        }
+        addView(alertsList)
+        refreshAlerts()
+    }
+
+    private fun refreshAlerts() {
+        if (!::alertsList.isInitialized) return
+        alertsList.removeAllViews()
+        val alerts = AlertCenter.current(this)
+        if (alerts.isEmpty()) {
+            alertsList.addView(emptyState(
+                "No alerts. Server, battery, and services look fine."
+            ))
+            return
+        }
+        alerts.forEach { alert ->
+            alertsList.addView(sectionTitle(alert.title))
+            alertsList.addView(mutedText(alert.detail))
+            alertsList.addView(buttonRow(
+                compactButton("Restart", ButtonKind.PRIMARY) {
+                    AuditLog.record(this, "alert restart", alert.id)
+                    if (alert.id.startsWith("svc-")) {
+                        val name = alert.id.removePrefix("svc-")
+                        AppManager.listApps(this)
+                            .firstOrNull { it.name == name }
+                            ?.let { AppManager.startApp(this, it) }
+                    } else {
+                        ServerForegroundService.startWeb(this)
+                    }
+                    refreshSoon()
+                },
+                compactButton("View log") {
+                    AlertDialog.Builder(this)
+                        .setTitle(alert.title)
+                        .setMessage(
+                            SupervisorLog.tail(this).ifBlank {
+                                "No supervisor log yet."
+                            }
+                        )
+                        .setPositiveButton("OK", null)
+                        .show()
+                },
+                compactButton("Snooze") {
+                    AlertCenter.snooze(this, alert.id)
+                    refreshAlerts()
+                },
+            ))
+        }
+    }
+
+    private fun architectureMapCard(): View = card("Architecture map") {
+        addView(mutedText(
+            if (demoMode()) {
+                "Demo mode · fictional data. Actions that need a " +
+                    "real server are disabled."
+            } else {
+                "How traffic reaches your services on this phone. " +
+                    "Tap a node for detail."
+            }
+        ))
+        mapBody = bodyText("")
+        addView(mapBody)
+        addView(buttonRow(
+            compactButton("Refresh map", ButtonKind.PRIMARY) { refreshMap() },
+            compactButton("Reliability audit") { reliabilityAudit() },
+        ))
+        refreshMap()
+    }
+
+    private fun refreshMap() {
+        if (!::mapBody.isInitialized) return
+        val projects = if (demoMode()) {
+            DemoData.services.map { "${it.first} (${it.second}, ${it.third})" }
+        } else {
+            (AppManager.listApps(this) +
+                AppManager.legacyStaticProjects(this)).map {
+                val state = when {
+                    AppManager.isPaused(it.name) -> "paused"
+                    AppManager.isRunning(it.name) -> "online"
+                    else -> "stopped"
+                }
+                "${it.name} (${it.type}, $state, :${it.port})" +
+                    if (it.database.isNotBlank()) {
+                        " -> ${it.database}"
+                    } else ""
+            }
+        }
+        val databases = if (demoMode()) {
+            DemoData.databases.map { "${it.first} (${it.second} :${it.third})" }
+        } else {
+            DatabaseManager.list(this).map {
+                "${it.name} (${it.type}" +
+                    (if (it.port > 0) " :${it.port}" else "") + ")"
+            }
+        }
+        mapBody.text = buildString {
+            appendLine("Internet / home network")
+            appendLine("  -> Domain (local, tunnel, or port forwarding)")
+            appendLine("  -> Reverse proxy / web server :${ServerState.webPort(this@MainActivity)}")
+            appendLine("  -> Services:")
+            if (projects.isEmpty()) appendLine("       (none yet)")
+            projects.forEach { appendLine("       ▣ $it") }
+            appendLine("  -> Databases:")
+            if (databases.isEmpty()) appendLine("       (none yet)")
+            databases.forEach { appendLine("       ▤ $it") }
+        }.trimEnd()
+        mapBody.typeface = Typeface.MONOSPACE
+        mapBody.textSize = 13f
+        mapBody.setOnClickListener {
+            AlertDialog.Builder(this)
+                .setTitle("Architecture")
+                .setMessage(mapBody.text.toString() +
+                    "\n\nPublic access needs Cloudflare Tunnel or " +
+                    "port forwarding; DroidHost does not invent a " +
+                    "public address.")
+                .setPositiveButton("OK", null)
+                .show()
+        }
+    }
+
+    private fun reliabilityAudit() {
+        val report = PhoneDoctor.report(this)
+        val alerts = AlertCenter.current(this)
+        AlertDialog.Builder(this)
+            .setTitle("Reliability audit · ${report.score}/100")
+            .setMessage(
+                report.lines.joinToString("\n") +
+                    "\n\nActive alerts: ${alerts.size}" +
+                    alerts.joinToString("") { "\n- ${it.title}" }
+            )
+            .setPositiveButton("OK", null)
+            .show()
+        AuditLog.record(this, "reliability audit", "score ${report.score}")
+    }
+
+    private fun appStoreCard(): View = card("App store") {
+        addView(mutedText(
+            "Packages that install inside Ubuntu on this phone. " +
+                "Heavy packages can slow or heat a small phone; " +
+                "install only what you need."
+        ))
+        var category = ""
+        PackageCatalog.all.forEach { pkg ->
+            if (pkg.category != category) {
+                category = pkg.category
+                addView(sectionTitle(category))
+            }
+            addView(installRow(
+                pkg.name + if (pkg.heavy) " · heavy" else "",
+                pkg.description,
+            ) {
+                confirmInstall(pkg.name) {
+                    AuditLog.record(this@MainActivity, "package install", pkg.name)
+                    runUbuntuLong(
+                        "Install ${pkg.name}", pkg.installCommand,
+                        runtimeStatus,
+                    )
+                }
+            })
+        }
+    }
+
+    private fun controlCenterCard(): View = card("App control center") {
+        controlBody = bodyText("")
+        addView(controlBody)
+        addView(actionButton("Refresh control center") {
+            refreshControlCenter()
+        })
+        refreshControlCenter()
+    }
+
+    private fun refreshControlCenter() {
+        if (!::controlBody.isInitialized) return
+        val projects = AppManager.listApps(this) +
+            AppManager.legacyStaticProjects(this)
+        controlBody.text = buildString {
+            if (projects.isEmpty()) {
+                appendLine("No services yet. Create one on Canvas.")
+            }
+            projects.forEach {
+                val state = when {
+                    AppManager.isPaused(it.name) -> "paused"
+                    AppManager.isRunning(it.name) -> "online"
+                    else -> "stopped"
+                }
+                appendLine("▣ ${it.name} · ${it.type} · $state · :${it.port}")
+            }
+            DatabaseManager.list(this@MainActivity).forEach {
+                appendLine("▤ ${it.name} · ${it.type}" +
+                    if (it.port > 0) " · :${it.port}" else "")
+            }
+            append("Control services from Canvas; databases " +
+                "from the Database page.")
+        }
+        controlBody.textSize = 13f
+    }
+
+    private fun wpToolkitCard(): View = card("WordPress toolkit") {
+        addView(mutedText(
+            "Guided WordPress care with WP-CLI. Install WordPress " +
+                "tools from the App store first, create a MariaDB " +
+                "database, then use these checks. Updates run " +
+                "inside Ubuntu and are recorded in the audit log."
+        ))
+        val status = mutedText("")
+        addView(status)
+        addView(buttonRow(
+            compactButton("Check WP-CLI", ButtonKind.PRIMARY) {
+                runUbuntuLong("WP-CLI check", "wp --version", status, 120)
+            },
+            compactButton("Update WordPress") {
+                AuditLog.record(this@MainActivity, "wordpress update")
+                runUbuntuLong(
+                    "WordPress update",
+                    "for d in /var/www/* /root/apps/*; do " +
+                        "if [ -f \"\$d/wp-config.php\" ]; then " +
+                        "cd \"\$d\" && wp core update && " +
+                        "wp plugin update --all && wp theme update --all; " +
+                        "fi; done; echo done",
+                    status, 900,
+                )
+            },
+        ))
+    }
+
+    private fun opsCenterCard(): View = card("Ops center") {
+        opsStatus = mutedText("")
+        addView(opsStatus)
+        addView(sectionTitle("Phone doctor"))
+        addView(actionButton("Run phone doctor") {
+            val report = PhoneDoctor.report(this@MainActivity)
+            opsStatus.text = "Score ${report.score}/100\n" +
+                report.lines.joinToString("\n")
+            AuditLog.record(this@MainActivity, "phone doctor", "${report.score}")
+        })
+        addView(sectionTitle("Disk rescue"))
+        addView(buttonRow(
+            compactButton("Scan disk", ButtonKind.PRIMARY) {
+                opsStatus.text = DiskRescue.scan(this@MainActivity)
+                    .joinToString("\n") {
+                        "${it.label}: ${FileManager.humanSize(it.bytes)} (${it.path})"
+                    }
+            },
+            compactButton("Clean cache") {
+                AlertDialog.Builder(this@MainActivity)
+                    .setTitle("Clean cache?")
+                    .setMessage(
+                        "Clears apt cache and temporary files only. " +
+                            "Websites and backups are untouched."
+                    )
+                    .setNegativeButton("Cancel", null)
+                    .setPositiveButton("Clean") { _, _ ->
+                        opsStatus.text = DiskRescue.cleanCache(this@MainActivity)
+                    }
+                    .show()
+            },
+        ))
+        addView(sectionTitle("Playbooks"))
+        Playbooks.all.forEach { playbook ->
+            addView(installRow(playbook.name, playbook.description) {
+                AuditLog.record(this@MainActivity, "playbook run", playbook.name)
+                runUbuntuLong(playbook.name, playbook.command, opsStatus, 900)
+            })
+        }
+        addView(sectionTitle("Backup center"))
+        addView(mutedText(
+            "Local ZIP backup and restore are in the Backup " +
+                "section below. Encrypted config export is in " +
+                "Project config. Nothing leaves the phone unless " +
+                "you save it somewhere."
+        ))
+    }
+
+    private fun auditCard(): View = card("Audit log") {
+        addView(mutedText(
+            "Risky actions recorded on this phone: installs, " +
+                "playbooks, config export/import, disk cleaning, " +
+                "and alert actions."
+        ))
+        auditBody = bodyText("")
+        addView(auditBody)
+        addView(actionButton("Refresh audit log") { refreshAudit() })
+        refreshAudit()
+    }
+
+    private fun refreshAudit() {
+        if (!::auditBody.isInitialized) return
+        val entries = AuditLog.list(this).take(30)
+        auditBody.text = if (entries.isEmpty()) {
+            "No audited actions yet."
+        } else {
+            entries.joinToString("\n") {
+                "${formatTime(it.atMillis)} · ${it.action}" +
+                    if (it.detail.isNotBlank()) " · ${it.detail}" else ""
+            }
+        }
+        auditBody.textSize = 13f
+    }
+
+    private fun askConfigPassword(title: String, action: (String) -> Unit) {
+        val input = EditText(this).styled().apply {
+            hint = "Password (at least 8 characters)"
+            inputType = android.text.InputType.TYPE_CLASS_TEXT or
+                android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD
+        }
+        AlertDialog.Builder(this)
+            .setTitle(title)
+            .setMessage(
+                "AES-256-GCM encrypted config. Keep the password " +
+                    "yourself; DroidHost cannot recover it."
+            )
+            .setView(input)
+            .setNegativeButton("Cancel", null)
+            .setPositiveButton("Continue") { _, _ ->
+                val password = input.text.toString()
+                if (password.length < 8) {
+                    configStatus.text =
+                        "Password must be at least 8 characters."
+                } else action(password)
+            }
+            .show()
     }
 
     private fun detailsCard(): View = card("Details") {
@@ -2980,6 +3520,8 @@ class MainActivity : ComponentActivity() {
 
         supervisorBody.text = supervisorLines()
         refreshUsage()
+        refreshAlerts()
+        StatusWidget.refresh(this)
         val webPort = ServerState.webPort(this)
         setPill(webStatus, "● Checking port $webPort…", null)
         webBody.text = buildString {
@@ -3265,9 +3807,16 @@ class MainActivity : ComponentActivity() {
     // theme; dark theme is green-charcoal, not an inversion.
 
     private val darkMode: Boolean
-        get() = (resources.configuration.uiMode and
-            Configuration.UI_MODE_NIGHT_MASK) ==
-            Configuration.UI_MODE_NIGHT_YES
+        get() = when (
+            getSharedPreferences("droidhost_settings", MODE_PRIVATE)
+                .getString("theme", "system")
+        ) {
+            "dark" -> true
+            "light" -> false
+            else -> (resources.configuration.uiMode and
+                Configuration.UI_MODE_NIGHT_MASK) ==
+                Configuration.UI_MODE_NIGHT_YES
+        }
     private val cBg get() = if (darkMode) 0xFF0C1512.toInt() else 0xFFF7F8F7.toInt()
     private val cSurface get() = if (darkMode) 0xFF15231D.toInt() else Color.WHITE
     private val cSurfaceVariant
@@ -3580,6 +4129,8 @@ class MainActivity : ComponentActivity() {
         const val REQUEST_PROJECT_SOURCE = 1005
         const val REQUEST_CONFIG_IMPORT = 1006
         const val REQUEST_CONFIG_EXPORT = 1007
+        const val REQUEST_ENCRYPTED_EXPORT = 1008
+        const val REQUEST_ENCRYPTED_IMPORT = 1009
         val COLOR_DEEP: Int = Color.rgb(0x0B, 0x3D, 0x2E)
     }
 }
