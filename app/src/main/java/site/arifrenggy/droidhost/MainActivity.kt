@@ -203,7 +203,7 @@ class MainActivity : ComponentActivity() {
         addView(webStatus)
         webBody = bodyText("")
         addView(webBody)
-        addView(actionButton("Start web server (port ${WebServer.PORT})") {
+        addView(actionButton("Start web server") {
             requestNotificationPermissionIfNeeded()
             ServerForegroundService.startWeb(this@MainActivity)
             refreshSoon()
@@ -288,29 +288,51 @@ class MainActivity : ComponentActivity() {
         ubuntuCommandsButton.isEnabled = !ubuntuBusy && installed
         ubuntuDeleteButton.isEnabled = !ubuntuBusy && installed
 
-        val webClaimed = ServerState.isWebRunning(this)
-        setPill(
-            webStatus,
-            if (webClaimed) "● Starting / running" else "○ Stopped",
-            webClaimed,
-        )
+        val webPort = ServerState.webPort(this)
+        setPill(webStatus, "● Checking port $webPort…", null)
         webBody.text = buildString {
             appendLine("Local network only. Not open to the internet.")
-            appendLine(WebServer.addressLines())
+            appendLine(WebServer.addressLines(webPort))
             val log = ServerState.webLog(this@MainActivity)
             if (log.isNotBlank()) append(log)
         }.trim()
-        if (webClaimed) {
-            executor.execute {
-                val answering = WebServer.isAnswering()
-                runOnUiThread {
-                    if (ServerState.isWebRunning(this@MainActivity)) {
+        executor.execute {
+            val runningPort = WebServer.findRunningPort()
+            val claimedState = if (runningPort == null) {
+                WebServer.probe(webPort).state
+            } else {
+                WebServer.PortState.DROIDHOST
+            }
+            runOnUiThread {
+                when {
+                    runningPort != null -> {
+                        ServerState.setWebPort(this@MainActivity, runningPort)
+                        ServerState.setWebRunning(this@MainActivity, true)
                         setPill(
                             webStatus,
-                            if (answering) "● Answering on port ${WebServer.PORT}"
-                            else "● Starting… not answering yet",
-                            answering,
+                            "● Answering on port $runningPort",
+                            true,
                         )
+                        webBody.text = buildString {
+                            appendLine(
+                                "Local network only. Not open to the internet."
+                            )
+                            appendLine(WebServer.addressLines(runningPort))
+                            val log = ServerState.webLog(this@MainActivity)
+                            if (log.isNotBlank()) append(log)
+                        }.trim()
+                    }
+                    claimedState == WebServer.PortState.OTHER -> {
+                        ServerState.setWebRunning(this@MainActivity, false)
+                        setPill(
+                            webStatus,
+                            "○ Port $webPort used by another app",
+                            false,
+                        )
+                    }
+                    else -> {
+                        ServerState.setWebRunning(this@MainActivity, false)
+                        setPill(webStatus, "○ Stopped", false)
                     }
                 }
             }

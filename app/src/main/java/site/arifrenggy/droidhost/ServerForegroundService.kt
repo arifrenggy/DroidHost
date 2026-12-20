@@ -29,6 +29,8 @@ class ServerForegroundService : Service() {
     @Volatile
     private var webLogThread: Thread? = null
 
+    private val webStarting = java.util.concurrent.atomic.AtomicBoolean(false)
+
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -84,19 +86,80 @@ class ServerForegroundService : Service() {
             ServerState.setWebRunning(this, true)
             return
         }
+        if (!webStarting.compareAndSet(false, true)) return
+        Thread {
+            try {
+                startWebServerChecked()
+            } finally {
+                webStarting.set(false)
+            }
+        }.apply { isDaemon = true; start() }
+    }
+
+    /**
+     * Probe before spawning: adopt a DroidHost server that is already
+     * answering (earlier process still owns the port), skip ports used
+     * by other apps with a plain-language note, use the first free one.
+     */
+    private fun startWebServerChecked() {
         if (!RootfsManager.isInstalled(this)) {
             ServerState.setWebRunning(this, false)
             ServerState.setWebLog(this, "Ubuntu is not installed yet. Install it first.")
             return
         }
+        val notes = mutableListOf<String>()
+        var chosenPort: Int? = null
+        for (port in WebServer.CANDIDATE_PORTS) {
+            when (WebServer.probe(port).state) {
+                WebServer.PortState.DROIDHOST -> {
+                    ServerState.setWebPort(this, port)
+                    ServerState.setWebRunning(this, true)
+                    ServerState.setWebLog(
+                        this,
+                        "Web server was already running on port $port " +
+                            "(earlier DroidHost process). Using it; " +
+                            "Stop will shut it down.",
+                    )
+                    startForegroundWithNotification(web = true)
+                    return
+                }
+                WebServer.PortState.OTHER -> {
+                    notes += "Port $port is used by another app, " +
+                        "so DroidHost will not take it."
+                }
+                WebServer.PortState.FREE -> {
+                    chosenPort = port
+                    break
+                }
+            }
+        }
+        val port = chosenPort
+        if (port == null) {
+            ServerState.setWebRunning(this, false)
+            ServerState.setWebLog(
+                this,
+                (notes + "No free port found. Close the app using " +
+                    "these ports, then try again.").joinToString("\n"),
+            )
+            return
+        }
         try {
-            val process = UbuntuRunner.processBuilder(this, WebServer.guestCommand(this))
-                .start()
+            val process = UbuntuRunner.processBuilder(
+                this,
+                WebServer.guestCommand(this, port),
+            ).start()
             webProcess = process
+            ServerState.setWebPort(this, port)
             ServerState.setWebRunning(this, true)
-            ServerState.setWebLog(this, "Starting Ubuntu web server on port ${WebServer.PORT}…")
+            ServerState.setWebLog(
+                this,
+                (notes + "Starting Ubuntu web server on port $port…")
+                    .joinToString("\n"),
+            )
+            startForegroundWithNotification(web = true)
             webLogThread = Thread {
-                val log = StringBuilder()
+                val log = StringBuilder(notes.joinToString("\n"))
+                if (notes.isNotEmpty()) log.appendLine()
                 runCatching {
                     process.inputStream.bufferedReader().forEachLine { line ->
                         synchronized(log) {
@@ -108,9 +171,20 @@ class ServerForegroundService : Service() {
                 val code = runCatching { process.waitFor() }.getOrNull()
                 if (webProcess === process) {
                     webProcess = null
-                    ServerState.setWebRunning(this, false)
+                    // Another DroidHost process may still be answering
+                    // (adopted/duplicate); only claim stopped if not.
+                    val stillUp = WebServer.answersAsDroidHost(port)
+                    ServerState.setWebRunning(this, stillUp)
                     synchronized(log) {
-                        log.appendLine("Web server process ended (exit code: $code).")
+                        log.appendLine(
+                            if (stillUp) {
+                                "This process ended (exit code: $code), but " +
+                                    "the DroidHost page still answers on " +
+                                    "port $port."
+                            } else {
+                                "Web server process ended (exit code: $code)."
+                            }
+                        )
                         ServerState.setWebLog(this, log.toString())
                     }
                 }
@@ -129,17 +203,26 @@ class ServerForegroundService : Service() {
         val process = webProcess
         webProcess = null
         ServerState.setWebRunning(this, false)
-        if (process != null) {
-            process.destroy()
-            Thread {
-                runCatching {
-                    if (!process.waitFor(5, java.util.concurrent.TimeUnit.SECONDS)) {
-                        process.destroyForcibly()
-                    }
+        process?.destroy()
+        // Also stop an adopted/leftover DroidHost web process we do
+        // not hold a handle to. Only our own script is matched.
+        Thread {
+            runCatching {
+                if (process != null &&
+                    !process.waitFor(5, java.util.concurrent.TimeUnit.SECONDS)
+                ) {
+                    process.destroyForcibly()
                 }
-            }.apply { isDaemon = true; start() }
-            ServerState.setWebLog(this, reason)
-        }
+            }
+            val killed = WebServer.killOwnedWebProcesses()
+            if (killed > 0) {
+                ServerState.setWebLog(
+                    this,
+                    "$reason Stopped $killed DroidHost web process(es).",
+                )
+            }
+        }.apply { isDaemon = true; start() }
+        ServerState.setWebLog(this, reason)
     }
 
     private fun buildNotification(web: Boolean): Notification {
@@ -161,7 +244,7 @@ class ServerForegroundService : Service() {
             "DroidHost test service running"
         }
         val text = if (web) {
-            "Ubuntu page on port ${WebServer.PORT}, local network only."
+            "Ubuntu page on port ${ServerState.webPort(this)}, local network only."
         } else {
             "Stage 0 test service. No web server is open."
         }
