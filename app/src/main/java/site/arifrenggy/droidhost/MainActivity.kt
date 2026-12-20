@@ -30,12 +30,11 @@ import androidx.core.content.ContextCompat
 import java.util.concurrent.Executors
 
 /**
- * Stage 0 dashboard-style test screen.
- *
- * Cards show device facts, Rust core status, test-service controls,
- * and the PRoot probe. Raw paths and full logs hide behind a details
- * toggle. No web server is opened in this build; server logic stays
- * out of the UI (Kotlin = Android lifecycle, Rust = supervision).
+ * DroidHost main UI: five pages (Dashboard, Website, Terminal,
+ * Database, Pengaturan). First open installs Ubuntu, the
+ * foundation; after that PRoot runs in the background
+ * automatically. Server logic stays out of the UI (Kotlin =
+ * Android lifecycle, Rust = supervision policy).
  */
 class MainActivity : ComponentActivity() {
 
@@ -77,25 +76,39 @@ class MainActivity : ComponentActivity() {
     private lateinit var networkStatus: TextView
     private lateinit var backupStatus: TextView
 
-    private lateinit var appsList: LinearLayout
-    private lateinit var appsStatus: TextView
-    private var selectedAppType = "PHP"
-
     private lateinit var filesList: LinearLayout
     private lateinit var filesPathLabel: TextView
     private lateinit var filesStatus: TextView
     private var filesGuestPath = "/root"
     private var pendingDownload: java.io.File? = null
 
-    private lateinit var sitesList: LinearLayout
-    private lateinit var siteNameInput: EditText
-    private lateinit var siteEditor: EditText
-    private lateinit var sitesStatus: TextView
-    private var editingSite: String? = null
-
     private lateinit var terminalInput: EditText
     private lateinit var terminalOutput: TextView
-    private var terminalProcess: Process? = null
+    private lateinit var terminalScroll: ScrollView
+    private val terminalHistory = mutableListOf<String>()
+    private var terminalHistoryIndex = -1
+    private val terminalListener: (String) -> Unit = { line ->
+        runOnUiThread { appendTerminalLine(line) }
+    }
+
+    private lateinit var shellView: LinearLayout
+    private lateinit var welcomeView: LinearLayout
+    private lateinit var welcomeStatus: TextView
+    private lateinit var welcomeBody: TextView
+    private lateinit var welcomeProgress: ProgressBar
+    private lateinit var welcomeInstallButton: Button
+
+    private lateinit var runtimeStatus: TextView
+    private lateinit var projectsList: LinearLayout
+    private lateinit var projectsStatus: TextView
+    private var selectedProjectType = "Static"
+    private var selectedProjectSource = "template"
+    private var selectedProjectDatabase = ""
+    private var pendingSourceUri: Uri? = null
+    private var pendingSourceName: String = ""
+
+    private lateinit var databasesList: LinearLayout
+    private var selectedDbType = "SQLite"
 
     private lateinit var webStatus: TextView
     private lateinit var webBody: TextView
@@ -115,28 +128,35 @@ class MainActivity : ComponentActivity() {
             orientation = LinearLayout.VERTICAL
             setBackgroundColor(cBg)
         }
-        root.addView(topBar())
+        shellView = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.MATCH_PARENT,
+            )
+        }
+        shellView.addView(topBar())
         val content = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(16), dp(8), dp(16), dp(24))
         }
-        // Professional multi-page layout. Stage 0 debug cards
-        // (PRoot probe, test service, technical details, Rust core)
-        // live only under Settings > Diagnostics.
+        // Five main pages only, as Arif confirmed: Dashboard,
+        // Website, Terminal, Database, Pengaturan. Files live
+        // inside Website (project files), network inside
+        // Pengaturan, diagnostics hidden in Pengaturan.
         addPage(content, "Dashboard") {
             addView(webCard())
+            addView(runtimeInstallCard())
             addView(deviceCard())
         }
-        addPage(content, "Websites") {
-            addView(sitesCard())
-            addView(appsCard())
+        addPage(content, "Website") {
+            addView(projectsCard())
+            addView(filesCard())
         }
-        addPage(content, "Terminal") { addView(terminalCard()) }
-        addPage(content, "Files") { addView(filesCard()) }
-        addPage(content, "Databases") { addView(databasesCard()) }
-        addPage(content, "Network") { addView(networkCard()) }
-        addPage(content, "Settings") {
-            addView(ubuntuCard())
+        addPage(content, "Terminal") { addView(terminalPage()) }
+        addPage(content, "Database") { addView(databasesPageCard()) }
+        addPage(content, "Pengaturan") {
+            addView(networkCard())
             addView(backupCard())
             addView(settingsCard())
             addView(card("Diagnostics") {
@@ -145,12 +165,12 @@ class MainActivity : ComponentActivity() {
                         "does not need this section."
                 ))
             })
+            addView(ubuntuCard())
             addView(coreCard())
             addView(serviceCard())
             addView(prootCard())
             addView(detailsCard())
         }
-        addPage(content, "More") { addView(moreCard()) }
         contentScroll = ScrollView(this).apply {
             setBackgroundColor(cBg)
             isFillViewport = true
@@ -159,28 +179,30 @@ class MainActivity : ComponentActivity() {
                 LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f,
             )
         }
-        root.addView(contentScroll)
-        root.addView(bottomNav())
+        shellView.addView(contentScroll)
+        shellView.addView(bottomNav())
+        welcomeView = welcomePage()
+        root.addView(welcomeView)
+        root.addView(shellView)
         setContentView(root)
         showPage("Dashboard")
         onBackPressedDispatcher.addCallback(
             this,
             object : androidx.activity.OnBackPressedCallback(true) {
                 override fun handleOnBackPressed() {
-                    when (currentPage) {
-                        "Databases", "Network", "Settings" -> showPage("More")
-                        "Dashboard" -> {
-                            isEnabled = false
-                            onBackPressedDispatcher.onBackPressed()
-                        }
-                        else -> showPage("Dashboard")
+                    if (currentPage == "Dashboard") {
+                        isEnabled = false
+                        onBackPressedDispatcher.onBackPressed()
+                    } else {
+                        showPage("Dashboard")
                     }
                 }
             },
         )
         refresh()
         runProotProbe()
-        firstRunSetupIfNeeded()
+        startFoundation()
+        if (RootfsManager.isInstalled(this)) firstRunSetupIfNeeded()
     }
 
     private fun addPage(
@@ -206,10 +228,10 @@ class MainActivity : ComponentActivity() {
         }
         listOf(
             Triple("Dashboard", R.drawable.ic_nav_home, "Dashboard"),
-            Triple("Websites", R.drawable.ic_nav_sites, "Websites"),
+            Triple("Website", R.drawable.ic_nav_sites, "Website"),
             Triple("Terminal", R.drawable.ic_nav_terminal, "Terminal"),
-            Triple("Files", R.drawable.ic_nav_files, "Files"),
-            Triple("More", R.drawable.ic_nav_more, "More"),
+            Triple("Database", R.drawable.ic_nav_database, "Database"),
+            Triple("Pengaturan", R.drawable.ic_nav_settings, "Pengaturan"),
         ).forEach { (name, iconRes, label) ->
             val icon = ImageView(this).apply {
                 setImageResource(iconRes)
@@ -219,7 +241,7 @@ class MainActivity : ComponentActivity() {
             val pill = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER
-                setPadding(dp(16), dp(4), dp(16), dp(4))
+                setPadding(dp(10), dp(4), dp(10), dp(4))
                 addView(icon)
             }
             val text = TextView(this).apply {
@@ -253,10 +275,7 @@ class MainActivity : ComponentActivity() {
         pages.forEach { (pageName, page) ->
             page.visibility = if (pageName == name) View.VISIBLE else View.GONE
         }
-        val highlighted = when (name) {
-            "Databases", "Network", "Settings", "More" -> "More"
-            else -> name
-        }
+        val highlighted = name
         navItems.forEach { (dest, item) ->
             val selected = dest == highlighted
             item.pill.background = if (selected) {
@@ -274,21 +293,21 @@ class MainActivity : ComponentActivity() {
         }
         if (::pageSubtitle.isInitialized) {
             pageSubtitle.text = when (name) {
-                "Dashboard" -> "Your home server at a glance"
-                "Websites" -> "Static sites and apps"
-                "Terminal" -> "Ubuntu command line"
-                "Files" -> "Files inside Ubuntu"
-                "Databases" -> "SQLite, MariaDB, PostgreSQL"
-                "Network" -> "Local access, tunnel, SSH"
-                "Settings" -> "Ubuntu, backup, diagnostics"
-                else -> "Databases, network, settings"
+                "Dashboard" -> "Server status and runtimes"
+                "Website" -> "Your website projects"
+                "Terminal" -> "Ubuntu, full screen"
+                "Database" -> "SQLite, MariaDB, PostgreSQL"
+                else -> "Network, backup, settings"
             }
         }
         if (::contentScroll.isInitialized) {
             contentScroll.post { contentScroll.scrollTo(0, 0) }
         }
-        if (name == "Files") refreshFiles()
-        if (name == "Websites") refreshSites()
+        if (name == "Website") {
+            refreshProjects()
+            refreshFiles()
+        }
+        if (name == "Database") refreshDatabases()
     }
 
     /**
@@ -384,78 +403,6 @@ class MainActivity : ComponentActivity() {
                 setTextColor(cMuted)
             }
             addView(pageSubtitle)
-        })
-    }
-
-    private fun moreCard(): View = card("More") {
-        addView(menuRow(
-            R.drawable.ic_nav_database, "Databases",
-            "SQLite, MariaDB and PostgreSQL",
-        ) { showPage("Databases") })
-        addView(divider())
-        addView(menuRow(
-            R.drawable.ic_nav_network, "Network",
-            "Local access, Cloudflare Tunnel, SSH",
-        ) { showPage("Network") })
-        addView(divider())
-        addView(menuRow(
-            R.drawable.ic_nav_settings, "Settings",
-            "Ubuntu, backup and diagnostics",
-        ) { showPage("Settings") })
-        addView(mutedText(
-            "DroidHost 0.2.0-mvp · Free and open source (GPLv3). " +
-                "No locked features; donations only."
-        ).apply {
-            gravity = Gravity.CENTER
-            setPadding(0, dp(16), 0, 0)
-        })
-    }
-
-    private fun menuRow(
-        iconRes: Int,
-        title: String,
-        subtitle: String,
-        onClick: () -> Unit,
-    ): View = LinearLayout(this).apply {
-        orientation = LinearLayout.HORIZONTAL
-        gravity = Gravity.CENTER_VERTICAL
-        isClickable = true
-        isFocusable = true
-        contentDescription = title
-        setPadding(0, dp(10), 0, dp(10))
-        setOnClickListener { onClick() }
-        addView(LinearLayout(context).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER
-            background = rounded(cSurfaceVariant, 12)
-            layoutParams = LinearLayout.LayoutParams(dp(44), dp(44))
-            addView(ImageView(context).apply {
-                setImageResource(iconRes)
-                setColorFilter(cAccentText)
-                layoutParams = LinearLayout.LayoutParams(dp(24), dp(24))
-            })
-        })
-        addView(LinearLayout(context).apply {
-            orientation = LinearLayout.VERTICAL
-            layoutParams = LinearLayout.LayoutParams(
-                0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f,
-            ).apply { marginStart = dp(14) }
-            addView(TextView(context).apply {
-                text = title
-                textSize = 16f
-                typeface = Typeface.DEFAULT_BOLD
-                setTextColor(cText)
-            })
-            addView(TextView(context).apply {
-                text = subtitle
-                textSize = 13f
-                setTextColor(cMuted)
-            })
-        })
-        addView(ImageView(context).apply {
-            setImageResource(R.drawable.ic_chevron)
-            setColorFilter(cMuted)
-            layoutParams = LinearLayout.LayoutParams(dp(20), dp(20))
         })
     }
 
@@ -584,187 +531,629 @@ class MainActivity : ComponentActivity() {
 
 
 
-    private fun sitesCard(): View = card("Static websites") {
-        addView(mutedText(
-            "Sites live inside Ubuntu at /var/www. One site is served " +
-                "at a time on the local web port, local network only."
-        ))
-        sitesStatus = mutedText("")
-        addView(sitesStatus)
-        siteNameInput = EditText(context).styled().apply {
-            hint = "New site name, e.g. my-site"
-            setSingleLine(true)
-        }
-        addView(siteNameInput)
-        addView(actionButton("Create site") {
-            val name = siteNameInput.text.toString().trim().lowercase()
-            val error = SiteManager.createSite(this@MainActivity, name)
-            if (error != null) {
-                sitesStatus.text = error
-            } else {
-                siteNameInput.text.clear()
-                sitesStatus.text = "Site \"$name\" created with a starter page."
-                refreshSites()
-            }
+    // -- Welcome / foundation ----------------------------------------
+
+    /**
+     * First open: Ubuntu is the foundation of everything, so the app
+     * greets the user with its installation before anything else.
+     */
+    private fun welcomePage(): LinearLayout = LinearLayout(this).apply {
+        orientation = LinearLayout.VERTICAL
+        gravity = Gravity.CENTER_HORIZONTAL
+        setBackgroundColor(cBg)
+        setPadding(dp(28), dp(48), dp(28), dp(32))
+        layoutParams = LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            LinearLayout.LayoutParams.MATCH_PARENT,
+        )
+        addView(LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
+            background = rounded(COLOR_DEEP, 20)
+            layoutParams = LinearLayout.LayoutParams(dp(84), dp(84))
+            addView(ImageView(context).apply {
+                setImageResource(R.drawable.ic_logo_mark)
+                layoutParams = LinearLayout.LayoutParams(dp(60), dp(60))
+                contentDescription = "DroidHost logo"
+            })
         })
-        sitesList = LinearLayout(context).apply {
-            orientation = LinearLayout.VERTICAL
-        }
-        addView(sitesList)
-        addView(sectionTitle("index.html editor"))
-        addView(mutedText("Tap Edit on a site first, then save here."))
-        siteEditor = EditText(context).styled().apply {
-            background = rounded(cSurfaceVariant, 12, cOutline)
-            typeface = Typeface.MONOSPACE
-            textSize = 12f
-            minLines = 8
-            gravity = Gravity.TOP
-        }
-        addView(siteEditor)
-        addView(actionButton("Save index.html") {
-            val name = editingSite
-            if (name == null) {
-                sitesStatus.text = "Tap Edit on a site first."
-            } else if (SiteManager.writeIndex(
-                    this@MainActivity, name, siteEditor.text.toString(),
-                )
-            ) {
-                sitesStatus.text =
-                    "Saved index.html for \"$name\". Refresh the browser to see it."
-            } else {
-                sitesStatus.text = "Could not save index.html for \"$name\"."
+        addView(TextView(context).apply {
+            text = "Welcome to DroidHost"
+            textSize = 26f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(cText)
+            gravity = Gravity.CENTER
+            setPadding(0, dp(20), 0, dp(6))
+        })
+        addView(TextView(context).apply {
+            text = "This phone becomes your home server. Everything " +
+                "runs on Ubuntu inside the app, without root."
+            textSize = 15f
+            setTextColor(cMuted)
+            gravity = Gravity.CENTER
+            setLineSpacing(0f, 1.35f)
+        })
+        addView(card("Step 1: install Ubuntu").apply {
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+            ).apply { topMargin = dp(24) }
+            addView(mutedText(
+                "Ubuntu ${RootfsManager.UBUNTU_VERSION} ARM64 is the " +
+                    "foundation for websites, databases, and the " +
+                    "terminal. Download is " +
+                    "${RootfsManager.DOWNLOAD_SIZE_LABEL} from " +
+                    "Canonical, checksum verified. After this, Ubuntu " +
+                    "starts by itself in the background every time " +
+                    "you open DroidHost."
+            ))
+            welcomeStatus = statusPill("○ Not installed yet")
+            addView(welcomeStatus)
+            welcomeBody = bodyText("")
+            addView(welcomeBody)
+            welcomeProgress = ProgressBar(
+                context, null, android.R.attr.progressBarStyleHorizontal,
+            ).apply {
+                max = 100
+                visibility = View.GONE
+                progressTintList = ColorStateList.valueOf(cPrimary)
             }
+            addView(welcomeProgress)
+            welcomeInstallButton = styledButton(
+                "Download and install Ubuntu", ButtonKind.PRIMARY,
+            ) {
+                firstRunSetupIfNeeded()
+                installUbuntu()
+            }
+            addView(welcomeInstallButton)
+        })
+        addView(mutedText(
+            "Permissions are asked once, with reasons: notifications " +
+                "for the running server, and battery exemption so " +
+                "Android does not kill it while the screen is off. " +
+                "Files use the system picker; no broad storage access."
+        ).apply { gravity = Gravity.CENTER })
+    }
+
+    /**
+     * Ubuntu installed: show the app and start PRoot in the
+     * background automatically, plus auto-start projects.
+     * Not installed: show the welcome/install page only.
+     */
+    private fun startFoundation() {
+        val installed = RootfsManager.isInstalled(this)
+        welcomeView.visibility = if (installed) View.GONE else View.VISIBLE
+        shellView.visibility = if (installed) View.VISIBLE else View.GONE
+        if (!installed) return
+        executor.execute {
+            val ok = UbuntuSession.ensureStarted(applicationContext)
+            runOnUiThread {
+                if (ok) {
+                    ServerForegroundService.start(this@MainActivity)
+                    AppManager.listApps(this@MainActivity)
+                        .filter { it.autoStart && !AppManager.isRunning(it.name) }
+                        .forEach { AppManager.startApp(this@MainActivity, it) }
+                    refreshProjects()
+                }
+            }
+        }
+    }
+
+    // -- Dashboard: runtime installs ---------------------------------
+
+    private fun runtimeInstallCard(): View = card("Install runtimes and databases") {
+        addView(mutedText(
+            "Ubuntu is the base. Install only what your projects " +
+                "need; each install downloads packages inside Ubuntu " +
+                "(tens of MB, Wi-Fi recommended, can take minutes)."
+        ))
+        runtimeStatus = mutedText("")
+        addView(runtimeStatus)
+        addView(sectionTitle("Website runtimes"))
+        listOf(
+            "PHP" to "For PHP and WordPress projects",
+            "Node.js" to "For Node.js projects (includes npm)",
+            "Python" to "For Python projects",
+        ).forEach { (runtime, hint) ->
+            addView(installRow(runtime, hint) {
+                confirmInstall(runtime) {
+                    installRuntime(runtime, runtimeStatus)
+                }
+            })
+        }
+        addView(sectionTitle("Databases"))
+        listOf(
+            "SQLite" to "Light file database, ready for small projects",
+            "MariaDB" to "MySQL-compatible server (heavier)",
+            "PostgreSQL" to "PostgreSQL server (heavier)",
+        ).forEach { (type, hint) ->
+            addView(installRow(type, hint) {
+                confirmInstall(type) {
+                    runUbuntuLong(
+                        "Install $type",
+                        DatabaseManager.installCommand(type),
+                        runtimeStatus,
+                    )
+                }
+            })
+        }
+        addView(mutedText(
+            "Running MariaDB and PostgreSQL together on a small " +
+                "phone can make it slow or hot. Start only what " +
+                "you need, on the Database page."
+        ))
+    }
+
+    private fun installRow(
+        name: String,
+        hint: String,
+        onInstall: () -> Unit,
+    ): View = LinearLayout(this).apply {
+        orientation = LinearLayout.HORIZONTAL
+        gravity = Gravity.CENTER_VERTICAL
+        setPadding(0, dp(6), 0, dp(6))
+        addView(LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f,
+            )
+            addView(TextView(context).apply {
+                text = name
+                textSize = 15f
+                typeface = Typeface.DEFAULT_BOLD
+                setTextColor(cText)
+            })
+            addView(TextView(context).apply {
+                text = hint
+                textSize = 13f
+                setTextColor(cMuted)
+            })
+        })
+        addView(compactButton("Install") { onInstall() }.apply {
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+            ).apply { marginStart = dp(10) }
         })
     }
 
-    private fun refreshSites() {
-        if (!::sitesList.isInitialized) return
-        sitesList.removeAllViews()
-        val sites = SiteManager.listSites(this)
-        val selected = SiteManager.selectedSite(this)
-        val port = ServerState.webPort(this)
-        if (sites.isEmpty()) {
-            sitesList.addView(emptyState(
-                "No sites yet. Create your first site above; " +
-                    "it gets a starter page you can edit here."
+    private fun confirmInstall(name: String, action: () -> Unit) {
+        if (!RootfsManager.isInstalled(this)) {
+            runtimeStatus.text = "Install Ubuntu first."
+            return
+        }
+        AlertDialog.Builder(this)
+            .setTitle("Install $name?")
+            .setMessage(
+                "This downloads packages inside Ubuntu (tens of MB) " +
+                    "and can take several minutes on a phone."
+            )
+            .setNegativeButton("Cancel", null)
+            .setPositiveButton("Install") { _, _ -> action() }
+            .show()
+    }
+
+    private fun installRuntime(runtime: String, status: TextView) {
+        status.text = "Installing $runtime… keep the app open."
+        Thread {
+            val result = UbuntuRunner.run(
+                applicationContext,
+                listOf("/bin/sh", "-c", AppManager.installCommand(runtime)),
+                timeoutSeconds = 1_800,
+            )
+            runOnUiThread {
+                status.text = if (result.exitCode == 0) {
+                    "$runtime installed."
+                } else {
+                    "$runtime install failed (exit ${result.exitCode}).\n" +
+                        result.output.takeLast(1_500)
+                }
+            }
+        }.apply { isDaemon = true; start() }
+    }
+
+    // -- Website: projects -------------------------------------------
+
+    private fun projectsCard(): View = card("Website projects") {
+        addView(mutedText(
+            "Every project has its own folder, runtime, port, and " +
+                "log. Projects answer on your local network only " +
+                "until you add a tunnel or port forwarding."
+        ))
+        projectsStatus = mutedText("")
+        addView(projectsStatus)
+        val form = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            visibility = View.GONE
+        }
+        addView(styledButton("＋ Create project", ButtonKind.PRIMARY) {
+            form.visibility =
+                if (form.visibility == View.VISIBLE) View.GONE else View.VISIBLE
+        })
+        form.addView(sectionTitle("New project"))
+        val nameInput = EditText(context).styled().apply {
+            hint = "Project name, e.g. my-site"
+            setSingleLine(true)
+        }
+        form.addView(nameInput)
+        val sourceLabel = bodyText("Files: starter template")
+        form.addView(sourceLabel)
+        form.addView(buttonRow(
+            compactButton("Template") {
+                selectedProjectSource = "template"
+                pendingSourceUri = null
+                sourceLabel.text = "Files: starter template"
+            },
+            compactButton("From storage") {
+                val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+                    addCategory(Intent.CATEGORY_OPENABLE)
+                    type = "*/*"
+                }
+                @Suppress("DEPRECATION")
+                startActivityForResult(intent, REQUEST_PROJECT_SOURCE)
+            },
+            compactButton("Empty") {
+                selectedProjectSource = "empty"
+                pendingSourceUri = null
+                sourceLabel.text = "Files: empty folder"
+            },
+        ))
+        form.addView(mutedText(
+            "From storage accepts a ZIP of your project or a single " +
+                "file (for example index.html or server.js)."
+        ))
+        val typeLabel = bodyText("Runtime: $selectedProjectType")
+        form.addView(typeLabel)
+        form.addView(buttonRow(
+            *listOf("Static", "PHP", "Node.js").map { type ->
+                compactButton(type) {
+                    selectedProjectType = type
+                    typeLabel.text = "Runtime: $type"
+                }
+            }.toTypedArray()
+        ))
+        form.addView(buttonRow(
+            *listOf("Python", "WordPress", "Manual").map { type ->
+                compactButton(type) {
+                    selectedProjectType = type
+                    typeLabel.text = "Runtime: $type"
+                }
+            }.toTypedArray()
+        ))
+        val portInput = EditText(context).styled().apply {
+            hint = "Port"
+            setSingleLine(true)
+            inputType = android.text.InputType.TYPE_CLASS_NUMBER
+            setText(AppManager.suggestPort(this@MainActivity).toString())
+        }
+        form.addView(portInput)
+        val dbLabel = bodyText("Database: none")
+        form.addView(dbLabel)
+        form.addView(actionButton("Choose database") {
+            val options = listOf("") +
+                DatabaseManager.list(this@MainActivity)
+                    .map { "${it.type}: ${it.name}" }
+            val index = options.indexOf(selectedProjectDatabase)
+            selectedProjectDatabase =
+                options[(index + 1) % options.size]
+            dbLabel.text = "Database: " +
+                selectedProjectDatabase.ifBlank { "none" }
+        })
+        val domainInput = EditText(context).styled().apply {
+            hint = "Local domain (optional), e.g. mysite.local"
+            setSingleLine(true)
+        }
+        form.addView(domainInput)
+        val commandInput = EditText(context).styled().apply {
+            hint = "Start command (blank = default; required for Manual)"
+            setSingleLine(true)
+        }
+        form.addView(commandInput)
+        val envInput = EditText(context).styled().apply {
+            hint = "Environment, one KEY=value per line (optional)"
+            minLines = 2
+            gravity = Gravity.TOP
+        }
+        form.addView(envInput)
+        val autoStartBox = CheckBox(context).styled().apply {
+            text = "Start automatically when DroidHost opens"
+        }
+        form.addView(autoStartBox)
+        form.addView(styledButton("Save project", ButtonKind.PRIMARY) {
+            val name = nameInput.text.toString().trim().lowercase()
+            val error = AppManager.createApp(
+                this@MainActivity,
+                name,
+                selectedProjectType,
+                portInput.text.toString().toIntOrNull() ?: 0,
+                commandInput.text.toString().trim(),
+                envInput.text.toString(),
+                database = selectedProjectDatabase,
+                domain = domainInput.text.toString().trim(),
+                autoStart = autoStartBox.isChecked,
+                source = selectedProjectSource,
+            )
+            if (error != null) {
+                projectsStatus.text = error
+            } else {
+                projectsStatus.text = "Project \"$name\" saved."
+                form.visibility = View.GONE
+                val uri = pendingSourceUri
+                if (uri != null) {
+                    copyProjectSource(name, uri)
+                } else {
+                    refreshProjects()
+                }
+                pendingSourceUri = null
+                portInput.setText(
+                    AppManager.suggestPort(this@MainActivity).toString()
+                )
+            }
+        })
+        addView(form)
+        projectsList = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+        }
+        addView(projectsList)
+    }
+
+    /** Copy a picked ZIP/file from phone storage into the project. */
+    private fun copyProjectSource(projectName: String, uri: Uri) {
+        projectsStatus.text = "Copying project files…"
+        Thread {
+            val result = runCatching {
+                val app = AppManager.listApps(applicationContext)
+                    .first { it.name == projectName }
+                val dir = FileManager.resolve(
+                    applicationContext, AppManager.guestDir(app),
+                ) ?: error("project folder not allowed")
+                dir.mkdirs()
+                val displayName = queryDisplayName(uri) ?: "project.zip"
+                if (displayName.endsWith(".zip", ignoreCase = true)) {
+                    val temp = java.io.File(cacheDir, "project-source.zip")
+                    contentResolver.openInputStream(uri)?.use { input ->
+                        temp.outputStream().use { input.copyTo(it) }
+                    } ?: error("could not read picked file")
+                    val count = FileManager.extractZip(temp, dir)
+                    temp.delete()
+                    "Copied $count file(s) from $displayName into \"$projectName\"."
+                } else {
+                    val target = java.io.File(dir, displayName)
+                    contentResolver.openInputStream(uri)?.use { input ->
+                        target.outputStream().use { input.copyTo(it) }
+                    } ?: error("could not read picked file")
+                    "Copied $displayName into \"$projectName\"."
+                }
+            }
+            runOnUiThread {
+                projectsStatus.text = result.fold(
+                    { it },
+                    { "Copy failed: ${it.message}" },
+                )
+                refreshProjects()
+            }
+        }.apply { isDaemon = true; start() }
+    }
+
+    private fun refreshProjects() {
+        if (!::projectsList.isInitialized) return
+        projectsList.removeAllViews()
+        val projects = AppManager.listApps(this) +
+            AppManager.legacyStaticProjects(this)
+        if (projects.isEmpty()) {
+            projectsList.addView(emptyState(
+                "No projects yet. Tap Create project, pick a " +
+                    "runtime, and your first website gets its own " +
+                    "port and address here."
             ))
             return
         }
-        sites.forEach { name ->
-            val isSelected = name == selected
+        projects.forEach { project ->
+            val running = AppManager.isRunning(project.name)
+            val paused = AppManager.isPaused(project.name)
+            val address = WebServer.addressLines(project.port)
+            val details = buildString {
+                append("${project.type} · port ${project.port}")
+                if (project.database.isNotBlank()) {
+                    append(" · ${project.database}")
+                }
+                if (project.domain.isNotBlank()) {
+                    append("\nhttp://${project.domain}:${project.port}/")
+                }
+                append("\n$address")
+                append("\n${AppManager.guestDir(project)}")
+            }
             val row = rowCard(
-                title = name,
-                pillText = if (isSelected) "● Served" else "○ Not served",
-                pillOk = isSelected,
-                supporting = if (isSelected) {
-                    WebServer.addressLines(port)
-                } else {
-                    "/var/www/$name"
+                title = project.name,
+                pillText = when {
+                    paused -> "❚❚ Paused"
+                    running -> "● Running"
+                    else -> "○ Stopped"
                 },
+                pillOk = running && !paused,
+                supporting = details,
                 monoSupporting = true,
             )
             row.addView(buttonRow(
-                compactButton("Serve", ButtonKind.PRIMARY) {
-                    SiteManager.setSelectedSite(this@MainActivity, name)
-                    requestNotificationPermissionIfNeeded()
-                    // Restart so the server picks up the new docroot.
-                    ServerForegroundService.stopWeb(this@MainActivity)
-                    refreshHandler.postDelayed({
-                        ServerForegroundService.startWeb(this@MainActivity)
-                        refreshSoon()
-                    }, 1_200)
-                    sitesStatus.text = "Serving \"$name\" on the local network."
-                    refreshSites()
+                compactButton("Start", ButtonKind.PRIMARY) {
+                    val entry = ensureRegistered(project)
+                    projectsStatus.text =
+                        AppManager.startApp(this@MainActivity, entry)
+                    refreshProjects()
                 },
-                compactButton("Edit index.html") {
-                    editingSite = name
-                    siteEditor.setText(
-                        SiteManager.readIndex(this@MainActivity, name)
-                    )
-                    sitesStatus.text = "Editing \"$name\" index.html."
+                compactButton("Stop", ButtonKind.DANGER) {
+                    projectsStatus.text =
+                        AppManager.stopApp(project.name)
+                    refreshProjects()
+                },
+                compactButton(if (paused) "Resume" else "Pause") {
+                    projectsStatus.text = if (paused) {
+                        AppManager.resumeApp(project.name)
+                    } else {
+                        AppManager.pauseApp(project.name)
+                    }
+                    refreshProjects()
                 },
             ))
             row.addView(buttonRow(
-                compactButton("Stop serving", ButtonKind.DANGER) {
-                    ServerForegroundService.stopWeb(this@MainActivity)
-                    sitesStatus.text = "Web server stopped."
-                    refreshSoon()
+                compactButton("Log") {
+                    AlertDialog.Builder(this@MainActivity)
+                        .setTitle("${project.name} log")
+                        .setMessage(
+                            AppManager.log(project.name)
+                                .ifBlank { "(no log yet)" }
+                        )
+                        .setPositiveButton("Close", null)
+                        .show()
+                },
+                compactButton("Files") {
+                    filesGuestPath = AppManager.guestDir(project)
+                    refreshFiles()
+                    projectsStatus.text =
+                        "Project files below: $filesGuestPath"
                 },
                 compactButton("Delete", ButtonKind.DANGER) {
                     AlertDialog.Builder(this@MainActivity)
-                        .setTitle("Delete site \"$name\"?")
+                        .setTitle("Delete project \"${project.name}\"?")
                         .setMessage(
-                            "This permanently deletes /var/www/$name inside Ubuntu."
+                            "Stops the project and removes it from " +
+                                "the list. Its folder " +
+                                "${AppManager.guestDir(project)} stays " +
+                                "until you delete it in project files."
                         )
                         .setNegativeButton("Cancel", null)
                         .setPositiveButton("Delete") { _, _ ->
-                            if (SiteManager.selectedSite(this@MainActivity) == name) {
-                                ServerForegroundService.stopWeb(this@MainActivity)
-                            }
-                            val ok = SiteManager.deleteSite(this@MainActivity, name)
-                            if (editingSite == name) {
-                                editingSite = null
-                                siteEditor.text.clear()
-                            }
-                            sitesStatus.text = if (ok) {
-                                "Site \"$name\" deleted."
-                            } else {
-                                "Could not delete \"$name\"."
-                            }
-                            refreshSites()
+                            AppManager.deleteApp(
+                                this@MainActivity, project.name,
+                            )
+                            refreshProjects()
                         }
                         .show()
                 },
             ))
-            sitesList.addView(row)
+            projectsList.addView(row)
         }
     }
 
-    private fun terminalCard(): View = card("Ubuntu terminal") {
-        addView(mutedText(
-            "Runs one command inside Ubuntu through PRoot. Each command " +
-                "starts in /root; cd does not carry to the next command yet."
-        ))
-        val panel = LinearLayout(context).apply {
+    /** Legacy static sites join the project list when first started. */
+    private fun ensureRegistered(
+        project: AppManager.AppEntry,
+    ): AppManager.AppEntry {
+        val existing = AppManager.listApps(this)
+            .firstOrNull { it.name == project.name }
+        if (existing != null) return existing
+        val port = AppManager.suggestPort(this)
+        AppManager.createApp(
+            this, project.name, "Static", port, "", "",
+            source = "existing site",
+        )
+        return AppManager.listApps(this)
+            .firstOrNull { it.name == project.name } ?: project
+    }
+
+    // -- Terminal: full screen ---------------------------------------
+
+    private fun terminalPage(): View {
+        val panel = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             background = rounded(0xFF0B1F18.toInt(), 16)
-            setPadding(dp(16), dp(14), dp(16), dp(12))
+            setPadding(dp(14), dp(12), dp(14), dp(10))
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT,
-            ).apply { topMargin = dp(8) }
+            )
         }
-        terminalOutput = TextView(context).apply {
+        terminalOutput = TextView(this).apply {
             text = ""
             typeface = Typeface.MONOSPACE
             textSize = 12.5f
             setTextColor(0xFFD7E8DF.toInt())
             setLineSpacing(0f, 1.35f)
-            minHeight = dp(180)
             gravity = Gravity.TOP
             setTextIsSelectable(true)
         }
-        panel.addView(terminalOutput)
-        panel.addView(View(context).apply {
+        terminalScroll = ScrollView(this).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, dp(430),
+            )
+            addView(terminalOutput)
+        }
+        panel.addView(terminalScroll)
+        panel.addView(View(this).apply {
             setBackgroundColor(0xFF1E3A2E.toInt())
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, dp(1),
-            ).apply { topMargin = dp(10); bottomMargin = dp(6) }
+            ).apply { topMargin = dp(8); bottomMargin = dp(4) }
         })
-        val inputRow = LinearLayout(context).apply {
+        // Termux-style shortcut bar.
+        val shortcuts = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+        }
+        fun shortcut(label: String, action: () -> Unit) {
+            shortcuts.addView(Button(this).apply {
+                text = label
+                isAllCaps = false
+                textSize = 13f
+                typeface = Typeface.MONOSPACE
+                setTextColor(0xFFD7E8DF.toInt())
+                background = rounded(0xFF1E3A2E.toInt(), 8)
+                minHeight = dp(40)
+                minimumHeight = dp(40)
+                minWidth = dp(48)
+                setPadding(dp(10), 0, dp(10), 0)
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                ).apply { marginEnd = dp(6) }
+                setOnClickListener { action() }
+            })
+        }
+        shortcut("ESC") { terminalInput.text.clear() }
+        shortcut("TAB") { completeTerminalInput() }
+        shortcut("CTRL+C") {
+            appendTerminalLine("^C")
+            UbuntuSession.interrupt()
+        }
+        shortcut("CTRL+D") { sendTerminalCommand("exit") }
+        shortcut("CTRL+Z") {
+            appendTerminalLine("^Z (use Pause on a project to suspend it)")
+        }
+        shortcut("↑") { recallHistory(-1) }
+        shortcut("↓") { recallHistory(1) }
+        shortcut("←") { moveTerminalCursor(-1) }
+        shortcut("→") { moveTerminalCursor(1) }
+        shortcut("HOME") { terminalInput.setSelection(0) }
+        shortcut("END") {
+            terminalInput.setSelection(terminalInput.text.length)
+        }
+        shortcut("/") { insertTerminalText("/") }
+        shortcut("-") { insertTerminalText("-") }
+        shortcut("~") { insertTerminalText("~") }
+        shortcut("ls") { sendTerminalCommand("ls") }
+        shortcut("cd ..") { sendTerminalCommand("cd ..") }
+        shortcut("pwd") { sendTerminalCommand("pwd") }
+        shortcut("clear") { terminalOutput.text = "" }
+        panel.addView(android.widget.HorizontalScrollView(this).apply {
+            isHorizontalScrollBarEnabled = false
+            addView(shortcuts)
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+            ).apply { bottomMargin = dp(6) }
+        })
+        val inputRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
         }
-        inputRow.addView(TextView(context).apply {
+        inputRow.addView(TextView(this).apply {
             text = "$"
-            typeface = Typeface.MONOSPACE
             typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
             textSize = 15f
             setTextColor(0xFFFFC24B.toInt())
             setPadding(0, 0, dp(8), 0)
         })
-        terminalInput = EditText(context).apply {
-            hint = "uname -a"
+        terminalInput = EditText(this).apply {
+            hint = "type a command, Enter to run"
             typeface = Typeface.MONOSPACE
             textSize = 14f
             setSingleLine(true)
@@ -776,244 +1165,115 @@ class MainActivity : ComponentActivity() {
                 0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f,
             )
             setOnEditorActionListener { _, _, _ ->
-                runTerminalCommand()
+                val command = text.toString()
+                text.clear()
+                sendTerminalCommand(command)
                 true
             }
         }
         inputRow.addView(terminalInput)
-        inputRow.addView(compactButton("Run", ButtonKind.PRIMARY) {
-            runTerminalCommand()
-        }.apply {
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT,
-            ).apply { marginStart = dp(8) }
-        })
         panel.addView(inputRow)
-        addView(panel)
-        addView(buttonRow(
-            compactButton("Stop command", ButtonKind.DANGER) {
-                terminalProcess?.destroyForcibly()
-                appendTerminal("(stop requested)")
-            },
-            compactButton("Clear output") { terminalOutput.text = "" },
-        ))
+        UbuntuSession.removeListener(terminalListener)
+        UbuntuSession.addListener(terminalListener)
+        val existing = UbuntuSession.transcript()
+        if (existing.isNotBlank()) {
+            existing.lineSequence().forEach { appendTerminalLine(it) }
+        }
+        return panel
     }
 
-    private fun appendTerminal(line: String) {
-        runOnUiThread {
-            val current = terminalOutput.text.toString()
-            val next = if (current.isEmpty()) line else current + "\n" + line
-            // Keep the last ~200 lines so output cannot grow forever.
-            terminalOutput.text = next.lineSequence().toList()
-                .takeLast(200).joinToString("\n")
+    private fun appendTerminalLine(line: String) {
+        if (!::terminalOutput.isInitialized) return
+        val rendered = if (line.startsWith("__DROIDHOST_PROMPT__")) {
+            val path = line.removePrefix("__DROIDHOST_PROMPT__")
+            "root@ubuntu:$path$ "
+        } else {
+            line
+        }
+        val current = terminalOutput.text.toString()
+        val next = if (current.isEmpty()) rendered else current + "\n" + rendered
+        terminalOutput.text = next.lineSequence().toList()
+            .takeLast(400).joinToString("\n")
+        if (::terminalScroll.isInitialized) {
+            terminalScroll.post {
+                terminalScroll.fullScroll(View.FOCUS_DOWN)
+            }
         }
     }
 
-    private fun runTerminalCommand() {
-        val command = terminalInput.text.toString().trim()
+    private fun sendTerminalCommand(raw: String) {
+        val command = raw.trim()
         if (command.isEmpty()) return
         if (!RootfsManager.isInstalled(this)) {
-            appendTerminal("Ubuntu is not installed yet. Install it first.")
+            appendTerminalLine("Ubuntu is not installed yet.")
             return
         }
-        if (terminalProcess?.isAlive == true) {
-            appendTerminal("A command is still running. Stop it first.")
-            return
-        }
-        appendTerminal("\$ $command")
-        terminalInput.text.clear()
-        Thread {
-            try {
-                val process = UbuntuRunner.processBuilder(
-                    applicationContext,
-                    listOf("/bin/sh", "-c", command),
-                ).start()
-                terminalProcess = process
-                process.inputStream.bufferedReader().forEachLine { line ->
-                    appendTerminal(line)
+        terminalHistory.add(command)
+        terminalHistoryIndex = terminalHistory.size
+        appendTerminalLine("$ $command")
+        executor.execute {
+            if (!UbuntuSession.send(applicationContext, command)) {
+                runOnUiThread {
+                    appendTerminalLine("Ubuntu session is not running.")
                 }
-                val code = process.waitFor()
-                appendTerminal("(exit code: $code)")
-            } catch (error: Exception) {
-                appendTerminal(
-                    "Could not run command: " +
-                        "${error.javaClass.simpleName}: ${error.message}"
-                )
-            } finally {
-                terminalProcess = null
             }
-        }.apply { isDaemon = true; start() }
+        }
     }
 
-
-    // -- Pages filled by later MVP slices (honest empty states) ------
-
-
-    private fun appsCard(): View = card("Apps (PHP, WordPress, Node, Python)") {
-        addView(mutedText(
-            "Each app gets its own folder, port, environment, and log. " +
-                "Runtimes install inside Ubuntu only when you tap install " +
-                "(downloads can be tens of MB; use Wi-Fi)."
-        ))
-        appsStatus = mutedText("")
-        addView(appsStatus)
-        addView(sectionTitle("Install a runtime"))
-        addView(mutedText("Only needed once per runtime."))
-        addView(buttonRow(
-            *listOf("PHP", "Node.js", "Python").map { runtime ->
-                compactButton(runtime) { installRuntime(runtime) }
-            }.toTypedArray()
-        ))
-        addView(sectionTitle("New app"))
-        val nameInput = EditText(context).styled().apply {
-            hint = "App name, e.g. my-app"
-            setSingleLine(true)
+    private fun recallHistory(direction: Int) {
+        if (terminalHistory.isEmpty()) return
+        terminalHistoryIndex =
+            (terminalHistoryIndex + direction)
+                .coerceIn(0, terminalHistory.size)
+        val text = if (terminalHistoryIndex < terminalHistory.size) {
+            terminalHistory[terminalHistoryIndex]
+        } else {
+            ""
         }
-        addView(nameInput)
-        val typeLabel = bodyText("Type: $selectedAppType")
-        addView(typeLabel)
-        addView(actionButton("Change app type") {
-            val index = AppManager.TYPES.indexOf(selectedAppType)
-            selectedAppType =
-                AppManager.TYPES[(index + 1) % AppManager.TYPES.size]
-            typeLabel.text = "Type: $selectedAppType"
-        })
-        val portInput = EditText(context).styled().apply {
-            hint = "Port, e.g. 8081"
-            setSingleLine(true)
-            inputType = android.text.InputType.TYPE_CLASS_NUMBER
-        }
-        addView(portInput)
-        val commandInput = EditText(context).styled().apply {
-            hint = "Start command (blank = default for type; required for Manual)"
-            setSingleLine(true)
-        }
-        addView(commandInput)
-        val envInput = EditText(context).styled().apply {
-            hint = "Environment, one KEY=value per line (optional)"
-            minLines = 2
-            gravity = Gravity.TOP
-        }
-        addView(envInput)
-        addView(actionButton("Create app") {
-            val error = AppManager.createApp(
-                this@MainActivity,
-                nameInput.text.toString().trim().lowercase(),
-                selectedAppType,
-                portInput.text.toString().toIntOrNull() ?: 0,
-                commandInput.text.toString().trim(),
-                envInput.text.toString(),
-            )
-            appsStatus.text = error
-                ?: "App created. Install its runtime if needed, then Start."
-            refreshApps()
-        })
-        appsList = LinearLayout(context).apply {
-            orientation = LinearLayout.VERTICAL
-        }
-        addView(appsList)
-        refreshApps()
+        terminalInput.setText(text)
+        terminalInput.setSelection(text.length)
     }
 
-    private fun installRuntime(runtime: String) {
-        if (!RootfsManager.isInstalled(this)) {
-            appsStatus.text = "Install Ubuntu first (Settings page)."
-            return
-        }
-        AlertDialog.Builder(this)
-            .setTitle("Install $runtime?")
-            .setMessage(
-                "This downloads packages inside Ubuntu (tens of MB) " +
-                    "and can take several minutes on a phone."
-            )
-            .setNegativeButton("Cancel", null)
-            .setPositiveButton("Install") { _, _ ->
-                appsStatus.text = "Installing $runtime… keep the app open."
-                Thread {
-                    val result = UbuntuRunner.run(
-                        applicationContext,
-                        listOf("/bin/sh", "-c", AppManager.installCommand(runtime)),
-                        timeoutSeconds = 1_800,
-                    )
-                    runOnUiThread {
-                        appsStatus.text = if (result.exitCode == 0) {
-                            "$runtime installed."
-                        } else {
-                            "$runtime install failed (exit ${result.exitCode}).\n" +
-                                result.output.takeLast(1_500)
-                        }
-                    }
-                }.apply { isDaemon = true; start() }
+    private fun moveTerminalCursor(delta: Int) {
+        val next = (terminalInput.selectionStart + delta)
+            .coerceIn(0, terminalInput.text.length)
+        terminalInput.setSelection(next)
+    }
+
+    private fun insertTerminalText(text: String) {
+        val start = terminalInput.selectionStart.coerceAtLeast(0)
+        terminalInput.text.insert(start, text)
+        terminalInput.setSelection(start + text.length)
+    }
+
+    private fun completeTerminalInput() {
+        val current = terminalInput.text.toString()
+        val prefix = current.substringAfterLast(' ')
+        if (prefix.isEmpty()) return
+        val commands = listOf(
+            "apt", "apt-get", "cat", "cd", "chmod", "chown", "clear",
+            "cp", "curl", "df", "du", "echo", "exit", "find", "free",
+            "grep", "htop", "kill", "less", "ls", "mkdir", "mv",
+            "nano", "node", "npm", "php", "pip3", "ps", "pwd",
+            "python3", "rm", "service", "ssh", "systemctl", "tail",
+            "tar", "top", "touch", "uname", "unzip", "vi", "wget",
+            "whoami", "zip",
+        )
+        val matches = commands.filter { it.startsWith(prefix) }
+        when {
+            matches.size == 1 -> {
+                val completed = current.dropLast(prefix.length) +
+                    matches[0] + " "
+                terminalInput.setText(completed)
+                terminalInput.setSelection(completed.length)
             }
-            .show()
-    }
-
-    private fun refreshApps() {
-        if (!::appsList.isInitialized) return
-        appsList.removeAllViews()
-        val apps = AppManager.listApps(this)
-        if (apps.isEmpty()) {
-            appsList.addView(emptyState(
-                "No apps yet. Install a runtime above, then create " +
-                    "an app with its own folder and port."
-            ))
-            return
-        }
-        apps.forEach { app ->
-            val running = AppManager.isRunning(app.name)
-            val row = rowCard(
-                title = app.name,
-                pillText = if (running) "● Running" else "○ Stopped",
-                pillOk = running,
-                supporting = "${app.type} · port ${app.port}\n" +
-                    "${AppManager.guestDir(app)}\n" +
-                    WebServer.addressLines(app.port),
-                monoSupporting = true,
-            )
-            row.addView(buttonRow(
-                compactButton("Start", ButtonKind.PRIMARY) {
-                    appsStatus.text = AppManager.startApp(this@MainActivity, app)
-                    refreshApps()
-                },
-                compactButton("Stop", ButtonKind.DANGER) {
-                    appsStatus.text = AppManager.stopApp(app.name)
-                    refreshApps()
-                },
-            ))
-            row.addView(buttonRow(
-                compactButton("Log") {
-                    AlertDialog.Builder(this@MainActivity)
-                        .setTitle("${app.name} log")
-                        .setMessage(
-                            AppManager.log(app.name).ifBlank { "(no log yet)" }
-                        )
-                        .setPositiveButton("Close", null)
-                        .show()
-                },
-                compactButton("Delete", ButtonKind.DANGER) {
-                    AlertDialog.Builder(this@MainActivity)
-                        .setTitle("Delete app ${app.name}?")
-                        .setMessage(
-                            "Stops the app and removes it from the list. " +
-                                "Its folder ${AppManager.guestDir(app)} stays " +
-                                "until you delete it in Files."
-                        )
-                        .setNegativeButton("Cancel", null)
-                        .setPositiveButton("Delete") { _, _ ->
-                            AppManager.deleteApp(this@MainActivity, app.name)
-                            refreshApps()
-                        }
-                        .show()
-                },
-            ))
-            appsList.addView(row)
+            matches.isNotEmpty() ->
+                appendTerminalLine(matches.joinToString("  "))
         }
     }
 
 
-
-    private fun filesCard(): View = card("Files") {
+    private fun filesCard(): View = card("Project files") {
         addView(mutedText(
             "Files inside Ubuntu. Upload and download use the system " +
                 "file picker. Deleting asks first, with size shown."
@@ -1289,10 +1549,17 @@ class MainActivity : ComponentActivity() {
                             { "Restored $it file(s). Restart your sites/apps." },
                             { "Restore failed: ${it.message}" },
                         )
-                        refreshSites()
-                        refreshApps()
+                        refreshProjects()
                     }
                 }.apply { isDaemon = true; start() }
+            }
+            REQUEST_PROJECT_SOURCE -> {
+                pendingSourceUri = uri
+                pendingSourceName = queryDisplayName(uri) ?: "picked file"
+                selectedProjectSource = "upload"
+                projectsStatus.text =
+                    "Project files: $pendingSourceName " +
+                        "(copied when you save the project)."
             }
             REQUEST_DOWNLOAD -> {
                 val source = pendingDownload ?: return
@@ -1334,9 +1601,11 @@ class MainActivity : ComponentActivity() {
         script: String,
         status: TextView,
         timeoutSeconds: Long = 1_800,
+        onDone: ((Boolean) -> Unit)? = null,
     ) {
         if (!RootfsManager.isInstalled(this)) {
-            status.text = "Install Ubuntu first (Settings page)."
+            status.text = "Install Ubuntu first."
+            onDone?.invoke(false)
             return
         }
         status.text = "$label… keep the app open."
@@ -1353,176 +1622,202 @@ class MainActivity : ComponentActivity() {
                     "$label failed (exit ${result.exitCode}).\n" +
                         result.output.takeLast(1_500)
                 }
+                onDone?.invoke(result.exitCode == 0)
             }
         }.apply { isDaemon = true; start() }
     }
 
 
-    private fun databasesCard(): View = card("Databases") {
+    // -- Database page ------------------------------------------------
+
+    private fun databasesPageCard(): View = card("Databases") {
         addView(mutedText(
-            "SQLite is ready with PHP/Python. MariaDB and PostgreSQL " +
-                "install on demand (large downloads, more RAM). Running " +
-                "MariaDB and PostgreSQL together on a small phone can " +
-                "make it slow or hot; start only what you need. " +
-                "Databases listen on this phone only by default."
+            "Databases you created, each with its settings. Servers " +
+                "listen on this phone only by default. Install " +
+                "MariaDB or PostgreSQL from the Dashboard first."
         ))
         dbStatus = mutedText("")
         addView(dbStatus)
-        addView(sectionTitle("Database name and password"))
+        val form = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            visibility = View.GONE
+        }
+        addView(styledButton("＋ Create database", ButtonKind.PRIMARY) {
+            form.visibility =
+                if (form.visibility == View.VISIBLE) View.GONE else View.VISIBLE
+        })
+        form.addView(sectionTitle("New database"))
+        val typeLabel = bodyText("Type: $selectedDbType")
+        form.addView(typeLabel)
+        form.addView(buttonRow(
+            *DatabaseManager.TYPES.map { type ->
+                compactButton(type) {
+                    selectedDbType = type
+                    typeLabel.text = "Type: $type"
+                }
+            }.toTypedArray()
+        ))
         val nameInput = EditText(context).styled().apply {
-            hint = "Database / user name, e.g. myapp"
+            hint = "Database name, e.g. myapp"
             setSingleLine(true)
         }
-        addView(nameInput)
+        form.addView(nameInput)
+        val userInput = EditText(context).styled().apply {
+            hint = "User name (blank = same as database)"
+            setSingleLine(true)
+        }
+        form.addView(userInput)
         val passInput = EditText(context).styled().apply {
-            hint = "Password for the new database user"
+            hint = "Password for the database user"
             setSingleLine(true)
             inputType = android.text.InputType.TYPE_CLASS_TEXT or
                 android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD
         }
-        addView(passInput)
-        fun dbName(): String =
-            nameInput.text.toString().trim().lowercase()
-                .filter { it.isLetterOrDigit() || it == '_' }
-        addView(sectionTitle("SQLite"))
-        addView(actionButton("Create SQLite database") {
-            val name = dbName()
-            if (name.isEmpty()) {
-                dbStatus.text = "Enter a database name first."
-            } else {
-                runUbuntuLong(
-                    "Create SQLite database",
-                    "mkdir -p /root/databases && python3 -c \"import sqlite3; " +
-                        "sqlite3.connect('/root/databases/$name.db').close(); " +
-                        "print('created /root/databases/$name.db')\" " +
-                        "|| php -r \"new SQLite3('/root/databases/$name.db'); " +
-                        "echo 'created';\"",
-                    dbStatus, timeoutSeconds = 120,
-                )
+        form.addView(passInput)
+        val portInput = EditText(context).styled().apply {
+            hint = "Port (blank = default for type)"
+            setSingleLine(true)
+            inputType = android.text.InputType.TYPE_CLASS_NUMBER
+        }
+        form.addView(portInput)
+        form.addView(styledButton("Save and create", ButtonKind.PRIMARY) {
+            val name = nameInput.text.toString().trim().lowercase()
+            val user = userInput.text.toString().trim().lowercase()
+                .ifBlank { name }
+            val pass = passInput.text.toString()
+            when {
+                !DatabaseManager.isValidName(name) ->
+                    dbStatus.text =
+                        "Name: start with a letter, then letters, " +
+                            "numbers, or underscores."
+                selectedDbType != "SQLite" && pass.isEmpty() ->
+                    dbStatus.text = "Enter a password for the user."
+                else -> {
+                    val entry = DatabaseManager.DbEntry(
+                        selectedDbType,
+                        name,
+                        user,
+                        portInput.text.toString().toIntOrNull()
+                            ?: DatabaseManager.defaultPort(selectedDbType),
+                    )
+                    form.visibility = View.GONE
+                    runUbuntuLong(
+                        "Create ${entry.type} database \"$name\"",
+                        DatabaseManager.createCommand(entry, pass),
+                        dbStatus,
+                        timeoutSeconds = 180,
+                    ) { ok ->
+                        if (ok) {
+                            DatabaseManager.register(
+                                this@MainActivity, entry,
+                            )
+                            refreshDatabases()
+                        }
+                    }
+                }
             }
         })
-        addView(sectionTitle("MariaDB"))
-        addView(actionButton("Install MariaDB") {
-            runUbuntuLong(
-                "Install MariaDB",
-                "apt-get update && DEBIAN_FRONTEND=noninteractive " +
-                    "apt-get install -y mariadb-server && " +
-                    "mkdir -p /run/mysqld && chown mysql:mysql /run/mysqld && " +
-                    "echo MariaDB installed",
-                dbStatus,
-            )
-        })
-        addView(actionButton("Start MariaDB") {
-            runUbuntuLong(
-                "Start MariaDB",
-                "mkdir -p /run/mysqld && chown mysql:mysql /run/mysqld; " +
-                    "(mysqld_safe --user=mysql >/root/mariadb.log 2>&1 &) ; " +
-                    "sleep 5; mysqladmin ping || tail -20 /root/mariadb.log",
-                dbStatus, timeoutSeconds = 180,
-            )
-        })
-        addView(actionButton("Stop MariaDB") {
-            runUbuntuLong("Stop MariaDB", "mysqladmin shutdown; echo stopped",
-                dbStatus, timeoutSeconds = 120)
-        })
-        addView(actionButton("Create MariaDB database + user") {
-            val name = dbName()
-            val pass = passInput.text.toString().replace("'", "")
-            if (name.isEmpty() || pass.isEmpty()) {
-                dbStatus.text = "Enter database name and password."
-            } else {
-                runUbuntuLong(
-                    "Create MariaDB database",
-                    "mysql -e \"CREATE DATABASE IF NOT EXISTS $name; " +
-                        "CREATE USER IF NOT EXISTS '$name'@'localhost' " +
-                        "IDENTIFIED BY '$pass'; GRANT ALL ON $name.* TO " +
-                        "'$name'@'localhost'; FLUSH PRIVILEGES;\" && echo created",
-                    dbStatus, timeoutSeconds = 120,
-                )
-            }
-        })
-        addView(actionButton("Export MariaDB database") {
-            val name = dbName()
-            runUbuntuLong(
-                "Export MariaDB",
-                "mkdir -p /root/backups && mysqldump $name " +
-                    "> /root/backups/$name.sql && ls -lh /root/backups/$name.sql",
-                dbStatus, timeoutSeconds = 300,
-            )
-        })
-        addView(actionButton("Import MariaDB database") {
-            val name = dbName()
-            runUbuntuLong(
-                "Import MariaDB",
-                "mysql $name < /root/backups/$name.sql && echo imported",
-                dbStatus, timeoutSeconds = 300,
-            )
-        })
-        addView(sectionTitle("PostgreSQL"))
-        addView(actionButton("Install PostgreSQL") {
-            runUbuntuLong(
-                "Install PostgreSQL",
-                "apt-get update && DEBIAN_FRONTEND=noninteractive " +
-                    "apt-get install -y postgresql && echo PostgreSQL installed",
-                dbStatus,
-            )
-        })
-        addView(actionButton("Start PostgreSQL") {
-            runUbuntuLong(
-                "Start PostgreSQL",
-                "su postgres -c '/usr/lib/postgresql/*/bin/pg_ctl " +
-                    "-D /etc/postgresql/*/main -l /tmp/postgres.log start' " +
-                    "|| service postgresql start || tail -20 /tmp/postgres.log",
-                dbStatus, timeoutSeconds = 180,
-            )
-        })
-        addView(actionButton("Stop PostgreSQL") {
-            runUbuntuLong(
-                "Stop PostgreSQL",
-                "su postgres -c '/usr/lib/postgresql/*/bin/pg_ctl " +
-                    "-D /etc/postgresql/*/main stop' || service postgresql stop; echo stopped",
-                dbStatus, timeoutSeconds = 120,
-            )
-        })
-        addView(actionButton("Create PostgreSQL database + user") {
-            val name = dbName()
-            val pass = passInput.text.toString().replace("'", "")
-            if (name.isEmpty() || pass.isEmpty()) {
-                dbStatus.text = "Enter database name and password."
-            } else {
-                runUbuntuLong(
-                    "Create PostgreSQL database",
-                    "su postgres -c \"psql -c \\\"CREATE USER $name " +
-                        "WITH PASSWORD '$pass';\\\" -c \\\"CREATE DATABASE " +
-                        "$name OWNER $name;\\\"\" && echo created",
-                    dbStatus, timeoutSeconds = 120,
-                )
-            }
-        })
-        addView(actionButton("Export PostgreSQL database") {
-            val name = dbName()
-            runUbuntuLong(
-                "Export PostgreSQL",
-                "mkdir -p /root/backups && su postgres -c " +
-                    "\"pg_dump $name\" > /root/backups/$name-pg.sql && " +
-                    "ls -lh /root/backups/$name-pg.sql",
-                dbStatus, timeoutSeconds = 300,
-            )
-        })
-        addView(actionButton("Import PostgreSQL database") {
-            val name = dbName()
-            runUbuntuLong(
-                "Import PostgreSQL",
-                "su postgres -c \"psql $name\" < /root/backups/$name-pg.sql " +
-                    "&& echo imported",
-                dbStatus, timeoutSeconds = 300,
-            )
-        })
+        addView(form)
+        databasesList = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+        }
+        addView(databasesList)
         addView(mutedText(
             "Exports land in /root/backups inside Ubuntu; download " +
-                "them from the Files page. Put an import file at the " +
-                "same path first."
+                "them from project files on the Website page. Put " +
+                "an import file at the same path first."
         ))
+    }
+
+    private fun refreshDatabases() {
+        if (!::databasesList.isInitialized) return
+        databasesList.removeAllViews()
+        val entries = DatabaseManager.list(this)
+        if (entries.isEmpty()) {
+            databasesList.addView(emptyState(
+                "No databases yet. Create one above; SQLite is " +
+                    "the lightest start."
+            ))
+            return
+        }
+        entries.forEach { entry ->
+            val settings = buildString {
+                append("${entry.type} · user ${entry.user}")
+                if (entry.port > 0) append(" · port ${entry.port}")
+                append(
+                    when (entry.type) {
+                        "SQLite" -> "\n/root/databases/${entry.name}.db"
+                        "MariaDB" -> "\nmysql://127.0.0.1:${entry.port}/${entry.name}"
+                        else -> "\npostgresql://127.0.0.1:${entry.port}/${entry.name}"
+                    }
+                )
+            }
+            val row = rowCard(
+                title = entry.name,
+                pillText = entry.type,
+                pillOk = true,
+                supporting = settings,
+                monoSupporting = true,
+            )
+            row.addView(buttonRow(
+                compactButton("Start", ButtonKind.PRIMARY) {
+                    runUbuntuLong(
+                        "Start ${entry.type}",
+                        DatabaseManager.startCommand(entry.type),
+                        dbStatus, timeoutSeconds = 180,
+                    )
+                },
+                compactButton("Stop", ButtonKind.DANGER) {
+                    runUbuntuLong(
+                        "Stop ${entry.type}",
+                        DatabaseManager.stopCommand(entry.type),
+                        dbStatus, timeoutSeconds = 120,
+                    )
+                },
+            ))
+            row.addView(buttonRow(
+                compactButton("Export") {
+                    runUbuntuLong(
+                        "Export ${entry.name}",
+                        DatabaseManager.exportCommand(entry),
+                        dbStatus, timeoutSeconds = 300,
+                    )
+                },
+                compactButton("Import") {
+                    runUbuntuLong(
+                        "Import ${entry.name}",
+                        DatabaseManager.importCommand(entry),
+                        dbStatus, timeoutSeconds = 300,
+                    )
+                },
+                compactButton("Delete", ButtonKind.DANGER) {
+                    AlertDialog.Builder(this@MainActivity)
+                        .setTitle("Delete database \"${entry.name}\"?")
+                        .setMessage(
+                            "This drops the ${entry.type} database " +
+                                "and its user. Export first if you " +
+                                "might need the data."
+                        )
+                        .setNegativeButton("Cancel", null)
+                        .setPositiveButton("Delete") { _, _ ->
+                            runUbuntuLong(
+                                "Delete ${entry.name}",
+                                DatabaseManager.deleteCommand(entry),
+                                dbStatus, timeoutSeconds = 180,
+                            ) { ok ->
+                                if (ok) {
+                                    DatabaseManager.unregister(
+                                        this@MainActivity, entry,
+                                    )
+                                    refreshDatabases()
+                                }
+                            }
+                        }
+                        .show()
+                },
+            ))
+            databasesList.addView(row)
+        }
     }
 
 
@@ -1862,7 +2157,6 @@ class MainActivity : ComponentActivity() {
         listOf(ubuntuInstallButton, ubuntuCommandsButton, ubuntuDeleteButton)
             .forEach { it.alpha = if (it.isEnabled) 1f else 0.45f }
 
-        refreshSites()
         supervisorBody.text = supervisorLines()
         val webPort = ServerState.webPort(this)
         setPill(webStatus, "● Checking port $webPort…", null)
@@ -1992,7 +2286,11 @@ class MainActivity : ComponentActivity() {
         ubuntuBusy = true
         ubuntuProgress.visibility = View.VISIBLE
         ubuntuProgress.progress = 0
+        welcomeProgress.visibility = View.VISIBLE
+        welcomeProgress.progress = 0
+        welcomeInstallButton.isEnabled = false
         setPill(ubuntuStatus, "● Downloading…", null)
+        setPill(welcomeStatus, "● Downloading…", null)
         refresh()
         executor.execute {
             RootfsManager.install(applicationContext) { progress ->
@@ -2005,30 +2303,43 @@ class MainActivity : ComponentActivity() {
                                 0
                             }
                             ubuntuProgress.progress = pct
-                            ubuntuBody.text =
-                                "Downloading Ubuntu… $pct% " +
-                                    "(${progress.done / 1_000_000} of " +
-                                    "${progress.total / 1_000_000} MB)"
+                            welcomeProgress.progress = pct
+                            val label = "Downloading Ubuntu… $pct% " +
+                                "(${progress.done / 1_000_000} of " +
+                                "${progress.total / 1_000_000} MB)"
+                            ubuntuBody.text = label
+                            welcomeBody.text = label
                         }
                         RootfsManager.Progress.Verifying -> {
                             ubuntuBody.text = "Verifying checksum…"
+                            welcomeBody.text = "Verifying checksum…"
                         }
                         is RootfsManager.Progress.Extracting -> {
                             ubuntuProgress.progress = 100
-                            ubuntuBody.text =
-                                "Extracting Ubuntu… ${progress.entries} entries"
+                            welcomeProgress.progress = 100
+                            val label = "Extracting Ubuntu… " +
+                                "${progress.entries} entries"
+                            ubuntuBody.text = label
+                            welcomeBody.text = label
                         }
                         RootfsManager.Progress.Done -> {
                             ubuntuBusy = false
                             ubuntuProgress.visibility = View.GONE
+                            welcomeProgress.visibility = View.GONE
+                            welcomeInstallButton.isEnabled = true
                             lastUbuntuLog = "Ubuntu install finished and checksum verified."
                             refresh()
+                            startFoundation()
                         }
                         is RootfsManager.Progress.Failed -> {
                             ubuntuBusy = false
                             ubuntuProgress.visibility = View.GONE
+                            welcomeProgress.visibility = View.GONE
+                            welcomeInstallButton.isEnabled = true
                             setPill(ubuntuStatus, "● Install failed", false)
+                            setPill(welcomeStatus, "● Install failed", false)
                             ubuntuBody.text = progress.message
+                            welcomeBody.text = progress.message
                             lastUbuntuLog = progress.message
                             refresh()
                         }
@@ -2086,7 +2397,9 @@ class MainActivity : ComponentActivity() {
                 } else {
                     "Ubuntu delete did not finish cleanly."
                 }
+                UbuntuSession.stop()
                 refresh()
+                startFoundation()
             }
         }
     }
@@ -2442,6 +2755,7 @@ class MainActivity : ComponentActivity() {
         const val REQUEST_UPLOAD = 1002
         const val REQUEST_DOWNLOAD = 1003
         const val REQUEST_RESTORE = 1004
+        const val REQUEST_PROJECT_SOURCE = 1005
         val COLOR_DEEP: Int = Color.rgb(0x0B, 0x3D, 0x2E)
     }
 }
