@@ -2,12 +2,11 @@ package site.arifrenggy.droidhost
 
 import android.content.Context
 import java.io.File
-import java.net.HttpURLConnection
+import java.net.Socket
 import java.net.Inet4Address
 import java.net.InetSocketAddress
 import java.net.NetworkInterface
 import java.net.ServerSocket
-import java.net.URL
 
 /**
  * Stage 0 step 0.5: a tiny HTTP server running *inside* Ubuntu.
@@ -48,7 +47,15 @@ object WebServer {
             ReuseAddr => 1,
         ) or die "cannot listen on ${'$'}port: ${'$'}!";
         print "DroidHost web server listening on port ${'$'}port\n";
+        ${'$'}SIG{CHLD} = 'IGNORE';
         while (my ${'$'}client = ${'$'}server->accept()) {
+            my ${'$'}pid = fork();
+            if (defined ${'$'}pid && ${'$'}pid != 0) {
+                close(${'$'}client);
+                next;
+            }
+            close(${'$'}server);
+            alarm(5);
             my ${'$'}request = <${'$'}client>;
             ${'$'}request = '' unless defined ${'$'}request;
             while (my ${'$'}line = <${'$'}client>) {
@@ -78,9 +85,11 @@ object WebServer {
             print ${'$'}client "HTTP/1.1 200 OK\r\n"
                 . "Content-Type: text/html; charset=utf-8\r\n"
                 . "Content-Length: ${'$'}length\r\n"
+                . "X-DroidHost: stage0\r\n"
                 . "Connection: close\r\n\r\n"
                 . ${'$'}body;
             close(${'$'}client);
+            exit 0;
         }
     """.trimIndent()
 
@@ -115,28 +124,72 @@ object WebServer {
         return Probe(port, if (free) PortState.FREE else PortState.OTHER)
     }
 
-    /** True only if the port answers HTTP with the DroidHost marker. */
+    /**
+     * True only if the port answers HTTP with the DroidHost marker.
+     *
+     * Deliberately a raw socket, not HttpURLConnection: with
+     * targetSdk 35 Android blocks cleartext HTTP through the HTTP
+     * stack (no usesCleartextTraffic), so the old probe always threw
+     * and reported our own healthy server as "another app", causing
+     * false deaths and needless auto-restarts. A plain socket to
+     * 127.0.0.1 is not subject to the cleartext policy.
+     */
     fun answersAsDroidHost(port: Int): Boolean = try {
-        val connection = URL("http://127.0.0.1:$port/")
-            .openConnection() as HttpURLConnection
-        connection.connectTimeout = 1_200
-        connection.readTimeout = 1_200
-        connection.requestMethod = "GET"
-        val code = connection.responseCode
-        val body = if (code in 200..499) {
-            connection.inputStream.bufferedReader().use { it.readText() }
-        } else {
-            ""
+        Socket().use { socket ->
+            socket.connect(InetSocketAddress("127.0.0.1", port), 1_500)
+            socket.soTimeout = 2_000
+            val request = "GET /__droidhost_health HTTP/1.0\r\n" +
+                "Host: 127.0.0.1\r\n" +
+                "User-Agent: DroidHost-health-check\r\n" +
+                "Connection: close\r\n\r\n"
+            socket.getOutputStream().apply {
+                write(request.toByteArray(Charsets.US_ASCII))
+                flush()
+            }
+            val buffer = ByteArray(16_384)
+            val out = java.io.ByteArrayOutputStream()
+            val input = socket.getInputStream()
+            while (out.size() < buffer.size) {
+                val read = input.read(buffer)
+                if (read <= 0) break
+                out.write(buffer, 0, read)
+                if (isDroidHostResponse(out.toString(Charsets.UTF_8.name()))) {
+                    return true
+                }
+            }
+            isDroidHostResponse(out.toString(Charsets.UTF_8.name()))
         }
-        connection.disconnect()
-        body.contains(IDENTITY_MARKER)
     } catch (_: Exception) {
         false
     }
 
+    /**
+     * Parse a raw HTTP response: DroidHost only on a 200 status with
+     * our identity marker in the body or the X-DroidHost header.
+     * Tolerates LF-only line endings; a partial response without the
+     * marker yet is simply false, so callers can keep reading.
+     */
+    internal fun isDroidHostResponse(response: String): Boolean {
+        val statusLine = response.lineSequence().firstOrNull() ?: return false
+        val status = statusLine.split(' ').getOrNull(1)?.toIntOrNull()
+        if (status != 200) return false
+        val headerEnd = response.indexOf("\r\n\r\n").takeIf { it >= 0 }
+            ?: response.indexOf("\n\n").takeIf { it >= 0 }
+            ?: return false
+        val headers = response.substring(0, headerEnd).lowercase()
+        val body = response.substring(headerEnd)
+        return headers.contains("x-droidhost:") || body.contains(IDENTITY_MARKER)
+    }
+
     /** First candidate port already answering as DroidHost, if any. */
-    fun findRunningPort(): Int? =
-        CANDIDATE_PORTS.firstOrNull { answersAsDroidHost(it) }
+    fun findRunningPort(attempts: Int = 3): Int? {
+        repeat(attempts) { attempt ->
+            CANDIDATE_PORTS.firstOrNull { answersAsDroidHost(it) }
+                ?.let { return it }
+            if (attempt < attempts - 1) Thread.sleep(400)
+        }
+        return null
+    }
 
     /**
      * PIDs of DroidHost-owned web processes (our Perl script under

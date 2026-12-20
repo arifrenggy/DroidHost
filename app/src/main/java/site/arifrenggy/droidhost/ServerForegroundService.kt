@@ -45,6 +45,9 @@ class ServerForegroundService : Service() {
     @Volatile
     private var lastHealthOk: Boolean? = null
 
+    /** Consecutive failed health checks; death needs two in a row. */
+    private val consecutiveHealthFailures = AtomicInteger(0)
+
     private var supervisor: ScheduledExecutorService? = null
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -163,7 +166,23 @@ class ServerForegroundService : Service() {
                 )
             }
             lastHealthOk = true
+            consecutiveHealthFailures.set(0)
             restartAttempts.set(0)
+            return
+        }
+        // One failed probe is not death: a busy phone or a browser
+        // request in flight must not trigger a needless restart.
+        // findRunningPort already retried; require two consecutive
+        // failed checks (about 90 seconds) before declaring death.
+        if (consecutiveHealthFailures.incrementAndGet() < 2 &&
+            webProcess?.isAlive == true
+        ) {
+            SupervisorLog.append(
+                this,
+                "Health check failed once but web process is alive; " +
+                    "waiting for the next check before acting.",
+            )
+            ServerState.setWebLastCheck(this, now, true)
             return
         }
         ServerState.setWebRunning(this, false)
