@@ -3095,7 +3095,7 @@ class MainActivity : ComponentActivity() {
                 appendLine("Environment: production (this phone)")
                 appendLine("Deployments recorded: ${deployments.size}")
                 deployments.take(5).forEach {
-                    appendLine("- ${it.service}: ${it.action} · ${it.status}")
+                    appendLine("- ${it.project}: ${it.action} · ${it.status}")
                 }
                 appendLine("Cron jobs: ${CronJobs.list(this@MainActivity).size}")
                 appendLine("Activity entries: ${ActivityLog.list(this@MainActivity).size}")
