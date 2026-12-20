@@ -23,13 +23,13 @@ pub fn core_version() -> &'static str {
     concat!("droidhost-core ", env!("CARGO_PKG_VERSION"), " (stage0)")
 }
 
-/// Honest Stage 0 health summary. Nothing here claims a server is running.
+/// Honest Stage 0 health summary. Rootfs state is reported by the
+/// Ubuntu card; the core does not claim a server is running.
 pub fn health_check() -> String {
     let supervisor = supervisor::Supervisor::new();
     format!(
-        "ok: core loaded, supervisor state = {}, rootfs = {}, processes supervised = {}",
+        "ok: core loaded, supervisor state = {}, processes supervised = {}",
         supervisor.state(),
-        rootfs::RootfsState::NotInstalled.describe(),
         supervisor.supervised_count(),
     )
 }
@@ -75,7 +75,7 @@ mod tests {
     #[test]
     fn health_check_is_honest_about_stage0() {
         let health = health_check();
-        assert!(health.contains("rootfs = not installed"));
+        assert!(health.contains("core loaded"));
         assert!(health.contains("processes supervised = 0"));
     }
 }

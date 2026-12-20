@@ -6,6 +6,8 @@ object ServerState {
     private const val PREFS = "droidhost_stage0"
     private const val KEY_RUNNING = "service_running"
     private const val KEY_AUTOSTART = "autostart_enabled"
+    private const val KEY_WEB_RUNNING = "web_running"
+    private const val KEY_WEB_LOG = "web_log"
 
     fun isRunning(context: Context): Boolean =
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
@@ -26,6 +28,28 @@ object ServerState {
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
             .edit()
             .putBoolean(KEY_AUTOSTART, enabled)
+            .apply()
+    }
+
+    fun isWebRunning(context: Context): Boolean =
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .getBoolean(KEY_WEB_RUNNING, false)
+
+    fun setWebRunning(context: Context, running: Boolean) {
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .edit()
+            .putBoolean(KEY_WEB_RUNNING, running)
+            .apply()
+    }
+
+    fun webLog(context: Context): String =
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .getString(KEY_WEB_LOG, "") ?: ""
+
+    fun setWebLog(context: Context, log: String) {
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .edit()
+            .putString(KEY_WEB_LOG, log.takeLast(4_000))
             .apply()
     }
 }

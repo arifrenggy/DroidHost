@@ -15,6 +15,7 @@ import android.view.View
 import android.widget.Button
 import android.widget.CheckBox
 import android.widget.LinearLayout
+import android.widget.ProgressBar
 import android.widget.ScrollView
 import android.widget.TextView
 import androidx.activity.ComponentActivity
@@ -46,6 +47,18 @@ class MainActivity : ComponentActivity() {
     private var detailsVisible = false
     private var lastProbeLog: String = "PRoot probe has not run yet."
 
+    private lateinit var ubuntuStatus: TextView
+    private lateinit var ubuntuBody: TextView
+    private lateinit var ubuntuProgress: ProgressBar
+    private lateinit var ubuntuInstallButton: Button
+    private lateinit var ubuntuCommandsButton: Button
+    private lateinit var ubuntuDeleteButton: Button
+    private var ubuntuBusy = false
+    private var lastUbuntuLog: String = ""
+
+    private lateinit var webStatus: TextView
+    private lateinit var webBody: TextView
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
@@ -60,6 +73,8 @@ class MainActivity : ComponentActivity() {
         root.addView(coreCard())
         root.addView(serviceCard())
         root.addView(prootCard())
+        root.addView(ubuntuCard())
+        root.addView(webCard())
         root.addView(detailsCard())
 
         setContentView(ScrollView(this).apply {
@@ -92,7 +107,7 @@ class MainActivity : ComponentActivity() {
             setTextColor(COLOR_TEXT)
         })
         addView(TextView(context).apply {
-            text = "Stage 0 test dashboard — no website is served yet"
+            text = "Stage 0 test dashboard — Ubuntu and local web proof"
             textSize = 14f
             setTextColor(COLOR_MUTED)
         })
@@ -159,6 +174,47 @@ class MainActivity : ComponentActivity() {
         addView(actionButton("Run probe again") { runProotProbe() })
     }
 
+    private fun ubuntuCard(): View = card("Ubuntu") {
+        ubuntuStatus = statusPill("")
+        addView(ubuntuStatus)
+        ubuntuBody = bodyText("")
+        addView(ubuntuBody)
+        ubuntuProgress = ProgressBar(
+            context, null, android.R.attr.progressBarStyleHorizontal,
+        ).apply {
+            max = 100
+            visibility = View.GONE
+        }
+        addView(ubuntuProgress)
+        ubuntuInstallButton = actionButton(
+            "Download and install Ubuntu (${RootfsManager.DOWNLOAD_SIZE_LABEL})",
+        ) { installUbuntu() }
+        addView(ubuntuInstallButton)
+        ubuntuCommandsButton = actionButton("Run first Ubuntu commands") {
+            runFirstCommands()
+        }
+        addView(ubuntuCommandsButton)
+        ubuntuDeleteButton = actionButton("Delete Ubuntu") { deleteUbuntu() }
+        addView(ubuntuDeleteButton)
+    }
+
+    private fun webCard(): View = card("Local web server") {
+        webStatus = statusPill("")
+        addView(webStatus)
+        webBody = bodyText("")
+        addView(webBody)
+        addView(actionButton("Start web server (port ${WebServer.PORT})") {
+            requestNotificationPermissionIfNeeded()
+            ServerForegroundService.startWeb(this@MainActivity)
+            refreshSoon()
+        })
+        addView(actionButton("Stop web server") {
+            ServerForegroundService.stopWeb(this@MainActivity)
+            refreshSoon()
+        })
+        addView(actionButton("Check web server") { refresh() })
+    }
+
     private fun detailsCard(): View = card("Details") {
         detailsToggle = actionButton("Show technical details") {
             detailsVisible = !detailsVisible
@@ -211,10 +267,172 @@ class MainActivity : ComponentActivity() {
             running,
         )
 
+        val installed = RootfsManager.isInstalled(this)
+        if (!ubuntuBusy) {
+            setPill(
+                ubuntuStatus,
+                if (installed) "● Installed" else "○ Not installed",
+                installed,
+            )
+            ubuntuBody.text = if (installed) {
+                RootfsManager.installedLabel(this) +
+                    "\nRun the first commands, then start the local web server."
+            } else {
+                "Ubuntu ${RootfsManager.UBUNTU_VERSION} ARM64, " +
+                    "${RootfsManager.DOWNLOAD_SIZE_LABEL} download from Canonical. " +
+                    "Nothing downloads until you tap the button. " +
+                    "Checksum is verified before extraction."
+            }
+        }
+        ubuntuInstallButton.isEnabled = !ubuntuBusy && !installed
+        ubuntuCommandsButton.isEnabled = !ubuntuBusy && installed
+        ubuntuDeleteButton.isEnabled = !ubuntuBusy && installed
+
+        val webClaimed = ServerState.isWebRunning(this)
+        setPill(
+            webStatus,
+            if (webClaimed) "● Starting / running" else "○ Stopped",
+            webClaimed,
+        )
+        webBody.text = buildString {
+            appendLine("Local network only. Not open to the internet.")
+            appendLine(WebServer.addressLines())
+            val log = ServerState.webLog(this@MainActivity)
+            if (log.isNotBlank()) append(log)
+        }.trim()
+        if (webClaimed) {
+            executor.execute {
+                val answering = WebServer.isAnswering()
+                runOnUiThread {
+                    if (ServerState.isWebRunning(this@MainActivity)) {
+                        setPill(
+                            webStatus,
+                            if (answering) "● Answering on port ${WebServer.PORT}"
+                            else "● Starting… not answering yet",
+                            answering,
+                        )
+                    }
+                }
+            }
+        }
+
         detailsBody.text = buildString {
             appendLine(DeviceInfo.collect(this@MainActivity))
             appendLine()
-            append(lastProbeLog)
+            appendLine(lastProbeLog)
+            if (lastUbuntuLog.isNotBlank()) {
+                appendLine()
+                append(lastUbuntuLog)
+            }
+        }
+    }
+
+    private fun refreshSoon() {
+        android.os.Handler(mainLooper).postDelayed({ refresh() }, 1_500)
+        android.os.Handler(mainLooper).postDelayed({ refresh() }, 4_000)
+    }
+
+    private fun installUbuntu() {
+        if (ubuntuBusy) return
+        ubuntuBusy = true
+        ubuntuProgress.visibility = View.VISIBLE
+        ubuntuProgress.progress = 0
+        setPill(ubuntuStatus, "● Downloading…", null)
+        refresh()
+        executor.execute {
+            RootfsManager.install(applicationContext) { progress ->
+                runOnUiThread {
+                    when (progress) {
+                        is RootfsManager.Progress.Downloading -> {
+                            val pct = if (progress.total > 0) {
+                                (progress.done * 100 / progress.total).toInt()
+                            } else {
+                                0
+                            }
+                            ubuntuProgress.progress = pct
+                            ubuntuBody.text =
+                                "Downloading Ubuntu… $pct% " +
+                                    "(${progress.done / 1_000_000} of " +
+                                    "${progress.total / 1_000_000} MB)"
+                        }
+                        RootfsManager.Progress.Verifying -> {
+                            ubuntuBody.text = "Verifying checksum…"
+                        }
+                        is RootfsManager.Progress.Extracting -> {
+                            ubuntuProgress.progress = 100
+                            ubuntuBody.text =
+                                "Extracting Ubuntu… ${progress.entries} entries"
+                        }
+                        RootfsManager.Progress.Done -> {
+                            ubuntuBusy = false
+                            ubuntuProgress.visibility = View.GONE
+                            lastUbuntuLog = "Ubuntu install finished and checksum verified."
+                            refresh()
+                        }
+                        is RootfsManager.Progress.Failed -> {
+                            ubuntuBusy = false
+                            ubuntuProgress.visibility = View.GONE
+                            setPill(ubuntuStatus, "● Install failed", false)
+                            ubuntuBody.text = progress.message
+                            lastUbuntuLog = progress.message
+                            refresh()
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private fun runFirstCommands() {
+        if (ubuntuBusy) return
+        ubuntuBusy = true
+        setPill(ubuntuStatus, "● Running commands…", null)
+        ubuntuBody.text = "Running first Ubuntu commands through PRoot…"
+        refresh()
+        executor.execute {
+            val result = UbuntuRunner.firstCommands(applicationContext)
+            runOnUiThread {
+                ubuntuBusy = false
+                lastUbuntuLog = buildString {
+                    appendLine("First Ubuntu commands exit code: ${result.exitCode}")
+                    append(result.output)
+                }
+                val ok = result.exitCode == 0 &&
+                    result.output.contains("droidhost-stage0-ok")
+                setPill(
+                    ubuntuStatus,
+                    if (ok) "● Ubuntu commands work" else "● Commands failed",
+                    ok,
+                )
+                ubuntuBody.text = result.output.ifBlank { "(no output)" }
+                refresh()
+                // refresh() rewrites the card; restore the command result.
+                setPill(
+                    ubuntuStatus,
+                    if (ok) "● Ubuntu commands work" else "● Commands failed",
+                    ok,
+                )
+                ubuntuBody.text = result.output.ifBlank { "(no output)" }
+            }
+        }
+    }
+
+    private fun deleteUbuntu() {
+        if (ubuntuBusy) return
+        ServerForegroundService.stopWeb(this)
+        ubuntuBusy = true
+        ubuntuBody.text = "Deleting Ubuntu…"
+        executor.execute {
+            val ok = RootfsManager.delete(applicationContext)
+            runOnUiThread {
+                ubuntuBusy = false
+                lastUbuntuLog = if (ok) {
+                    "Ubuntu rootfs deleted."
+                } else {
+                    "Ubuntu delete did not finish cleanly."
+                }
+                refresh()
+            }
         }
     }
 
@@ -233,7 +451,9 @@ class MainActivity : ComponentActivity() {
                     }
                     result.exitCode == 0 -> {
                         setPill(prootStatus, "● PRoot runs", true)
-                        prootBody.text = result.output.lineSequence().firstOrNull()
+                        prootBody.text = result.output.lineSequence()
+                            .firstOrNull { it.contains("proot", ignoreCase = true) }
+                            ?.trim()
                             ?: "PRoot answered successfully."
                     }
                     else -> {
