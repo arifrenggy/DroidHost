@@ -1,0 +1,21 @@
+# Gradle / Android
+.gradle/
+build/
+app/build/
+local.properties
+*.iml
+.idea/
+captures/
+.externalNativeBuild/
+.cxx/
+
+# Rust
+rust/*/target/
+
+# Built native libraries are produced by scripts/build-rust-android.sh;
+# keep the directory, not the binary, in git until release packaging.
+app/src/main/jniLibs/**/*.so
+
+# OS / editor
+.DS_Store
+*.swp

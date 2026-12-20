@@ -1,0 +1,17 @@
+[package]
+name = "droidhost-core"
+version = "0.1.0"
+edition = "2021"
+license = "GPL-3.0-only"
+description = "DroidHost server core: supervisor, rootfs, process, and log logic (Stage 0)"
+
+[lib]
+name = "droidhost_core"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+jni = "0.21"
+
+[profile.release]
+# Keep the shipped library small; symbols are not needed on the phone.
+strip = true
