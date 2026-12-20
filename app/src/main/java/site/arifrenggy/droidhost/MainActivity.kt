@@ -61,6 +61,10 @@ class MainActivity : ComponentActivity() {
     private var ubuntuBusy = false
     private var lastUbuntuLog: String = ""
 
+    private lateinit var appsList: LinearLayout
+    private lateinit var appsStatus: TextView
+    private var selectedAppType = "PHP"
+
     private lateinit var filesList: LinearLayout
     private lateinit var filesPathLabel: TextView
     private lateinit var filesStatus: TextView
@@ -581,9 +585,152 @@ class MainActivity : ComponentActivity() {
 
     // -- Pages filled by later MVP slices (honest empty states) ------
 
-    private fun appsCard(): View = card("Apps (PHP, Node.js, Python)") {
-        addView(bodyText("No apps yet."))
+
+    private fun appsCard(): View = card("Apps (PHP, WordPress, Node, Python)") {
+        addView(bodyText(
+            "Each app gets its own folder, port, environment, and log. " +
+                "Runtimes install inside Ubuntu only when you tap install " +
+                "(downloads can be tens of MB; use Wi-Fi)."
+        ))
+        appsStatus = bodyText("")
+        addView(appsStatus)
+        listOf("PHP", "Node.js", "Python").forEach { runtime ->
+            addView(actionButton("Install $runtime runtime") {
+                installRuntime(runtime)
+            })
+        }
+        val nameInput = EditText(context).apply {
+            hint = "App name, e.g. my-app"
+            setSingleLine(true)
+        }
+        addView(nameInput)
+        val typeLabel = bodyText("Type: $selectedAppType (tap to change)")
+        addView(typeLabel)
+        addView(actionButton("Change type") {
+            val index = AppManager.TYPES.indexOf(selectedAppType)
+            selectedAppType =
+                AppManager.TYPES[(index + 1) % AppManager.TYPES.size]
+            typeLabel.text = "Type: $selectedAppType (tap to change)"
+        })
+        val portInput = EditText(context).apply {
+            hint = "Port, e.g. 8081"
+            setSingleLine(true)
+            inputType = android.text.InputType.TYPE_CLASS_NUMBER
+        }
+        addView(portInput)
+        val commandInput = EditText(context).apply {
+            hint = "Start command (blank = default for type; required for Manual)"
+            setSingleLine(true)
+        }
+        addView(commandInput)
+        val envInput = EditText(context).apply {
+            hint = "Environment, one KEY=value per line (optional)"
+            minLines = 2
+            gravity = Gravity.TOP
+        }
+        addView(envInput)
+        addView(actionButton("Create app") {
+            val error = AppManager.createApp(
+                this@MainActivity,
+                nameInput.text.toString().trim().lowercase(),
+                selectedAppType,
+                portInput.text.toString().toIntOrNull() ?: 0,
+                commandInput.text.toString().trim(),
+                envInput.text.toString(),
+            )
+            appsStatus.text = error
+                ?: "App created. Install its runtime if needed, then Start."
+            refreshApps()
+        })
+        appsList = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+        }
+        addView(appsList)
+        refreshApps()
     }
+
+    private fun installRuntime(runtime: String) {
+        if (!RootfsManager.isInstalled(this)) {
+            appsStatus.text = "Install Ubuntu first (Settings page)."
+            return
+        }
+        AlertDialog.Builder(this)
+            .setTitle("Install $runtime?")
+            .setMessage(
+                "This downloads packages inside Ubuntu (tens of MB) " +
+                    "and can take several minutes on a phone."
+            )
+            .setNegativeButton("Cancel", null)
+            .setPositiveButton("Install") { _, _ ->
+                appsStatus.text = "Installing $runtime… keep the app open."
+                Thread {
+                    val result = UbuntuRunner.run(
+                        applicationContext,
+                        listOf("/bin/sh", "-c", AppManager.installCommand(runtime)),
+                        timeoutSeconds = 1_800,
+                    )
+                    runOnUiThread {
+                        appsStatus.text = if (result.exitCode == 0) {
+                            "$runtime installed."
+                        } else {
+                            "$runtime install failed (exit ${result.exitCode}).\n" +
+                                result.output.takeLast(1_500)
+                        }
+                    }
+                }.apply { isDaemon = true; start() }
+            }
+            .show()
+    }
+
+    private fun refreshApps() {
+        if (!::appsList.isInitialized) return
+        appsList.removeAllViews()
+        val apps = AppManager.listApps(this)
+        if (apps.isEmpty()) {
+            appsList.addView(bodyText("No apps yet. Create one above."))
+            return
+        }
+        apps.forEach { app ->
+            val running = AppManager.isRunning(app.name)
+            appsList.addView(bodyText(
+                (if (running) "● " else "○ ") +
+                    "${app.name} · ${app.type} · port ${app.port}\n" +
+                    "Folder: ${AppManager.guestDir(app)}\n" +
+                    WebServer.addressLines(app.port)
+            ))
+            appsList.addView(actionButton("Start ${app.name}") {
+                appsStatus.text = AppManager.startApp(this@MainActivity, app)
+                refreshApps()
+            })
+            appsList.addView(actionButton("Stop ${app.name}") {
+                appsStatus.text = AppManager.stopApp(app.name)
+                refreshApps()
+            })
+            appsList.addView(actionButton("Log ${app.name}") {
+                AlertDialog.Builder(this@MainActivity)
+                    .setTitle("${app.name} log")
+                    .setMessage(AppManager.log(app.name).ifBlank { "(no log yet)" })
+                    .setPositiveButton("Close", null)
+                    .show()
+            })
+            appsList.addView(actionButton("Delete ${app.name}") {
+                AlertDialog.Builder(this@MainActivity)
+                    .setTitle("Delete app ${app.name}?")
+                    .setMessage(
+                        "Stops the app and removes it from the list. " +
+                            "Its folder ${AppManager.guestDir(app)} stays " +
+                            "until you delete it in Files."
+                    )
+                    .setNegativeButton("Cancel", null)
+                    .setPositiveButton("Delete") { _, _ ->
+                        AppManager.deleteApp(this@MainActivity, app.name)
+                        refreshApps()
+                    }
+                    .show()
+            })
+        }
+    }
+
 
 
     private fun filesCard(): View = card("Files") {
