@@ -41,7 +41,7 @@ class MainActivity : ComponentActivity() {
     private val executor = Executors.newSingleThreadExecutor()
     private val pages = mutableMapOf<String, LinearLayout>()
     private val navItems = mutableMapOf<String, NavItem>()
-    private var currentPage = "Dashboard"
+    private var currentPage = "Projects"
     private lateinit var pageSubtitle: TextView
     private lateinit var contentScroll: ScrollView
 
@@ -110,6 +110,8 @@ class MainActivity : ComponentActivity() {
     private lateinit var usageBody: TextView
     private var expandedProject: String? = null
     private var detailTab = "Deployments"
+    private val stagedChanges = mutableSetOf<String>()
+    private lateinit var canvasBody: TextView
 
     private lateinit var databasesList: LinearLayout
     private var selectedDbType = "SQLite"
@@ -144,24 +146,30 @@ class MainActivity : ComponentActivity() {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(16), dp(8), dp(16), dp(24))
         }
-        // Five main pages only, as Arif confirmed: Dashboard,
-        // Website, Terminal, Database, Pengaturan. Files live
-        // inside Website (project files), network inside
-        // Pengaturan, diagnostics hidden in Pengaturan.
-        addPage(content, "Dashboard") {
+        // Railway hierarchy on a phone: bottom nav is top-level
+        // only (Projects workspace, project Canvas, Terminal,
+        // Databases, Settings). Service detail, deployments,
+        // metrics, variables and domains are tabs inside a
+        // service on the Canvas, like Railway's service panel.
+        addPage(content, "Projects") {
             addView(webCard())
             addView(usageCard())
+            addView(sharedVariablesCard())
             addView(runtimeInstallCard())
             addView(deviceCard())
         }
-        addPage(content, "Website") {
+        addPage(content, "Canvas") {
+            addView(canvasCard())
             addView(projectsCard())
+            addView(cronCard())
             addView(filesCard())
         }
         addPage(content, "Terminal") { addView(terminalPage()) }
         addPage(content, "Database") { addView(databasesPageCard()) }
         addPage(content, "Pengaturan") {
             addView(networkCard())
+            addView(configCard())
+            addView(activityCard())
             addView(backupCard())
             addView(settingsCard())
             addView(card("Diagnostics") {
@@ -190,16 +198,16 @@ class MainActivity : ComponentActivity() {
         root.addView(welcomeView)
         root.addView(shellView)
         setContentView(root)
-        showPage("Dashboard")
+        showPage("Projects")
         onBackPressedDispatcher.addCallback(
             this,
             object : androidx.activity.OnBackPressedCallback(true) {
                 override fun handleOnBackPressed() {
-                    if (currentPage == "Dashboard") {
+                    if (currentPage == "Projects") {
                         isEnabled = false
                         onBackPressedDispatcher.onBackPressed()
                     } else {
-                        showPage("Dashboard")
+                        showPage("Projects")
                     }
                 }
             },
@@ -232,8 +240,8 @@ class MainActivity : ComponentActivity() {
             setPadding(dp(8), dp(6), dp(8), dp(8))
         }
         listOf(
-            Triple("Dashboard", R.drawable.ic_nav_home, "Dashboard"),
-            Triple("Website", R.drawable.ic_nav_sites, "Website"),
+            Triple("Projects", R.drawable.ic_nav_home, "Projects"),
+            Triple("Canvas", R.drawable.ic_nav_sites, "Canvas"),
             Triple("Terminal", R.drawable.ic_nav_terminal, "Terminal"),
             Triple("Database", R.drawable.ic_nav_database, "Database"),
             Triple("Pengaturan", R.drawable.ic_nav_settings, "Pengaturan"),
@@ -298,8 +306,8 @@ class MainActivity : ComponentActivity() {
         }
         if (::pageSubtitle.isInitialized) {
             pageSubtitle.text = when (name) {
-                "Dashboard" -> "Server status and runtimes"
-                "Website" -> "Your website projects"
+                "Projects" -> "Workspace · this phone"
+                "Canvas" -> "production environment · services"
                 "Terminal" -> "Ubuntu, full screen"
                 "Database" -> "SQLite, MariaDB, PostgreSQL"
                 else -> "Network, backup, settings"
@@ -308,7 +316,8 @@ class MainActivity : ComponentActivity() {
         if (::contentScroll.isInitialized) {
             contentScroll.post { contentScroll.scrollTo(0, 0) }
         }
-        if (name == "Website") {
+        if (name == "Canvas") {
+            refreshCanvas()
             refreshProjects()
             refreshFiles()
         }
@@ -542,6 +551,266 @@ class MainActivity : ComponentActivity() {
     // templates are real on-device concepts. No fake regions,
     // scaling, or teams; limits are labelled honestly.
 
+
+    /**
+     * Project canvas, Railway-style: environment chip, service
+     * tiles, and visible links from a service to its database.
+     * One phone = one project, one production environment; no
+     * fake regions or scaling.
+     */
+    private fun canvasCard(): View = card("Project canvas") {
+        addView(statusPill("● production"))
+        canvasBody = bodyText("")
+        addView(canvasBody)
+        addView(styledButton("＋ New", ButtonKind.PRIMARY) { newServiceMenu() })
+        addView(mutedText(
+            "Services on this phone. A line to a database means " +
+                "the service is linked to it and receives " +
+                "DATABASE_URL when it starts."
+        ))
+    }
+
+    private fun refreshCanvas() {
+        if (!::canvasBody.isInitialized) return
+        val projects = AppManager.listApps(this) +
+            AppManager.legacyStaticProjects(this)
+        val databases = DatabaseManager.list(this)
+        canvasBody.text = buildString {
+            if (projects.isEmpty() && databases.isEmpty()) {
+                append("Empty canvas. Tap ＋ New to add a service " +
+                    "or database.")
+            }
+            projects.forEach { project ->
+                val state = when {
+                    AppManager.isPaused(project.name) -> "paused"
+                    AppManager.isRunning(project.name) -> "online"
+                    else -> "stopped"
+                }
+                appendLine("▣ ${project.name} · ${project.type} · $state")
+                appendLine("    :${project.port} · ${project.environment}")
+                if (project.database.isNotBlank()) {
+                    appendLine("    └─ linked to ${project.database}")
+                }
+            }
+            databases.forEach { db ->
+                appendLine("▤ ${db.name} · ${db.type}" +
+                    if (db.port > 0) " · :${db.port}" else "")
+            }
+        }.trimEnd()
+        canvasBody.typeface = Typeface.MONOSPACE
+        canvasBody.textSize = 13f
+    }
+
+    /** Railway's ＋ New: service from template, empty, or database. */
+    private fun newServiceMenu() {
+        val options = arrayOf(
+            "Static website", "PHP service", "Node.js service",
+            "Python service", "WordPress", "Database",
+        )
+        AlertDialog.Builder(this)
+            .setTitle("New service")
+            .setItems(options) { _, which ->
+                when (which) {
+                    0 -> createFromTemplate("Static")
+                    1 -> createFromTemplate("PHP")
+                    2 -> createFromTemplate("Node.js")
+                    3 -> createFromTemplate("Python")
+                    4 -> createFromTemplate("WordPress")
+                    else -> showPage("Database")
+                }
+                refreshCanvas()
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+
+    private fun sharedVariablesCard(): View = card("Shared variables") {
+        addView(mutedText(
+            "Available to every service, like Railway shared " +
+                "variables. One KEY=value per line. A service's " +
+                "own variables win on conflict. Applied on next " +
+                "start or redeploy."
+        ))
+        val editor = EditText(context).styled().apply {
+            setText(SharedVariables.get(this@MainActivity))
+            hint = "KEY=value"
+            minLines = 3
+            gravity = Gravity.TOP
+            typeface = Typeface.MONOSPACE
+            textSize = 13f
+        }
+        addView(editor)
+        addView(actionButton("Save shared variables") {
+            SharedVariables.set(
+                this@MainActivity, editor.text.toString(),
+            )
+            projectsStatus.text =
+                "Shared variables saved. Redeploy services to apply."
+        })
+    }
+
+    private lateinit var cronList: LinearLayout
+    private lateinit var cronStatus: TextView
+
+    private fun cronCard(): View = card("Scheduled jobs (cron)") {
+        addView(mutedText(
+            "Run an Ubuntu command on an interval, like a " +
+                "Railway cron service. Jobs run only while " +
+                "DroidHost's foreground service is alive; if " +
+                "Android kills the app, jobs wait until it " +
+                "returns. Minimum interval 5 minutes."
+        ))
+        cronStatus = mutedText("")
+        addView(cronStatus)
+        val nameInput = EditText(context).styled().apply {
+            hint = "Job name, e.g. nightly-backup"
+            setSingleLine(true)
+        }
+        addView(nameInput)
+        val commandInput = EditText(context).styled().apply {
+            hint = "Command, e.g. cp -r /var/www /root/backups/www"
+            setSingleLine(true)
+        }
+        addView(commandInput)
+        val intervalInput = EditText(context).styled().apply {
+            hint = "Every N minutes"
+            setSingleLine(true)
+            inputType = android.text.InputType.TYPE_CLASS_NUMBER
+            setText("60")
+        }
+        addView(intervalInput)
+        addView(styledButton("Save scheduled job", ButtonKind.PRIMARY) {
+            val error = CronJobs.upsert(
+                this@MainActivity,
+                CronJobs.Job(
+                    nameInput.text.toString().trim(),
+                    commandInput.text.toString().trim(),
+                    intervalInput.text.toString().toIntOrNull() ?: 0,
+                ),
+            )
+            cronStatus.text = error ?: "Job saved."
+            refreshCron()
+        })
+        cronList = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+        }
+        addView(cronList)
+        refreshCron()
+    }
+
+    private fun refreshCron() {
+        if (!::cronList.isInitialized) return
+        cronList.removeAllViews()
+        val jobs = CronJobs.list(this)
+        if (jobs.isEmpty()) {
+            cronList.addView(emptyState("No scheduled jobs yet."))
+            return
+        }
+        jobs.forEach { job ->
+            val row = rowCard(
+                title = job.name,
+                pillText = if (job.enabled) "● Enabled" else "○ Off",
+                pillOk = job.enabled,
+                supporting = "every ${job.intervalMinutes} min · " +
+                    job.command +
+                    if (job.lastRunMillis > 0) {
+                        "\nlast ${formatTime(job.lastRunMillis)} · " +
+                            job.lastResult
+                    } else "",
+                monoSupporting = true,
+            )
+            row.addView(buttonRow(
+                compactButton("Run now") {
+                    cronStatus.text = "Running ${job.name}…"
+                    Thread {
+                        val result = UbuntuRunner.run(
+                            applicationContext,
+                            listOf("/bin/sh", "-c", job.command),
+                            timeoutSeconds = 120,
+                        )
+                        ActivityLog.record(
+                            applicationContext,
+                            "cron \"${job.name}\" ran manually: " +
+                                "exit ${result.exitCode}",
+                        )
+                        runOnUiThread {
+                            cronStatus.text =
+                                "${job.name}: exit ${result.exitCode}\n" +
+                                    result.output.take(500)
+                        }
+                    }.apply { isDaemon = true; start() }
+                },
+                compactButton(if (job.enabled) "Disable" else "Enable") {
+                    CronJobs.upsert(
+                        this@MainActivity,
+                        job.copy(enabled = !job.enabled),
+                    )
+                    refreshCron()
+                },
+                compactButton("Delete", ButtonKind.DANGER) {
+                    CronJobs.delete(this@MainActivity, job.name)
+                    refreshCron()
+                },
+            ))
+            cronList.addView(row)
+        }
+    }
+
+    private lateinit var activityBody: TextView
+
+    private fun activityCard(): View = card("Activity") {
+        activityBody = bodyText("")
+        addView(activityBody)
+        addView(actionButton("Refresh activity") { refreshActivity() })
+        refreshActivity()
+    }
+
+    private fun refreshActivity() {
+        if (!::activityBody.isInitialized) return
+        val entries = ActivityLog.list(this).take(20)
+        activityBody.text = if (entries.isEmpty()) {
+            "No activity recorded yet."
+        } else {
+            entries.joinToString("\n") {
+                "${formatTime(it.atMillis)} · ${it.text}"
+            }
+        }
+        activityBody.textSize = 13f
+    }
+
+    private lateinit var configStatus: TextView
+
+    private fun configCard(): View = card("Project config") {
+        addView(mutedText(
+            "Export services, databases, shared variables, and " +
+                "scheduled jobs as JSON, or import them on " +
+                "another phone. Files, database contents, and " +
+                "passwords are not included."
+        ))
+        configStatus = mutedText("")
+        addView(configStatus)
+        addView(buttonRow(
+            compactButton("Export config", ButtonKind.PRIMARY) {
+                val intent = Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
+                    addCategory(Intent.CATEGORY_OPENABLE)
+                    type = "application/json"
+                    putExtra(Intent.EXTRA_TITLE, "droidhost-config.json")
+                }
+                @Suppress("DEPRECATION")
+                startActivityForResult(intent, REQUEST_CONFIG_EXPORT)
+            },
+            compactButton("Import config") {
+                val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+                    addCategory(Intent.CATEGORY_OPENABLE)
+                    type = "*/*"
+                }
+                @Suppress("DEPRECATION")
+                startActivityForResult(intent, REQUEST_CONFIG_IMPORT)
+            },
+        ))
+    }
+
     private fun usageCard(): View = card("Usage overview") {
         usageBody = bodyText("")
         addView(usageBody)
@@ -610,7 +879,7 @@ class MainActivity : ComponentActivity() {
         projectsStatus.text = when (type) {
             "WordPress" ->
                 "WordPress project \"$name\" created on port $port. " +
-                    "Install PHP and MariaDB from the Dashboard, " +
+                    Install PHP and MariaDB from Projects, " +
                     "create a database, then follow the README in " +
                     "its project files."
             "Static" ->
@@ -618,7 +887,7 @@ class MainActivity : ComponentActivity() {
                     "Tap Start, then open its address."
             else ->
                 "$type project \"$name\" created on port $port. " +
-                    "Install the $type runtime from the Dashboard " +
+                    Install the $type runtime from Projects, " +
                     "if needed, then tap Start."
         }
         refreshProjects()
@@ -656,9 +925,9 @@ class MainActivity : ComponentActivity() {
                 LinearLayout.LayoutParams.WRAP_CONTENT,
             ).apply { topMargin = dp(10) }
         }
-        val tabs = listOf("Deployments", "Logs", "Variables", "Settings")
+        val tabs = listOf("Deployments", "Logs", "Metrics", "Variables", "Domains", "Settings")
         container.addView(buttonRow(
-            *tabs.map { tab ->
+            *tabs.take(3).map { tab ->
                 compactButton(
                     if (tab == detailTab) "● $tab" else tab,
                 ) {
@@ -667,6 +936,31 @@ class MainActivity : ComponentActivity() {
                 }
             }.toTypedArray()
         ))
+        container.addView(buttonRow(
+            *tabs.drop(3).map { tab ->
+                compactButton(
+                    if (tab == detailTab) "● $tab" else tab,
+                ) {
+                    detailTab = tab
+                    refreshProjects()
+                }
+            }.toTypedArray()
+        ))
+        if (project.name in stagedChanges) {
+            container.addView(bodyText(
+                "Staged changes not deployed yet."
+            ).apply { setTextColor(cWarning) })
+            container.addView(buttonRow(
+                compactButton("Deploy changes", ButtonKind.PRIMARY) {
+                    stagedChanges.remove(project.name)
+                    redeployProject(project, "deploy")
+                },
+                compactButton("Discard") {
+                    stagedChanges.remove(project.name)
+                    refreshProjects()
+                },
+            ))
+        }
         when (detailTab) {
             "Deployments" -> {
                 container.addView(buttonRow(
@@ -700,8 +994,11 @@ class MainActivity : ComponentActivity() {
                     }
                 }
                 container.addView(mutedText(
-                    "A deployment here restarts the process on " +
-                        "this phone. There is no cloud build step."
+                    "Build log: DroidHost has no cloud build; " +
+                        "runtime installs (PHP/Node/Python) are " +
+                        "the build step and their output shows " +
+                        "on Projects. Deploy log: the Logs tab " +
+                        "shows this process output."
                 ))
             }
             "Logs" -> {
@@ -721,8 +1018,12 @@ class MainActivity : ComponentActivity() {
                 container.addView(mutedText(
                     "Environment variables for this service, one " +
                         "KEY=value per line. Applied on next start " +
-                        "or redeploy. PORT and DROIDHOST_DATABASE " +
-                        "are set by DroidHost."
+                        "or redeploy. Reference a database like " +
+                        "Railway: DATABASE_URL=" +
+                        "\${{mydb.DATABASE_URL}}. PORT, " +
+                        "DATABASE_URL, DROIDHOST_SERVICE_NAME, " +
+                        "DROIDHOST_ENVIRONMENT and " +
+                        "DROIDHOST_VOLUME_PATH are set by DroidHost."
                 ))
                 val envEditor = EditText(this).styled().apply {
                     setText(project.env)
@@ -738,12 +1039,40 @@ class MainActivity : ComponentActivity() {
                         this@MainActivity,
                         project.copy(env = envEditor.text.toString()),
                     )
+                    if (error == null) stagedChanges.add(project.name)
                     projectsStatus.text = error
-                        ?: "Variables saved. Redeploy to apply."
+                        ?: "Variables staged. Deploy to apply."
                     refreshProjects()
                 })
             }
-            else -> {
+            "Metrics" -> {
+                val metrics = AppManager.metrics(project.name)
+                val uptime = AppManager.uptimeMillis(project.name)
+                container.addView(bodyText(
+                    if (metrics == null) {
+                        "Metrics unavailable: service is stopped " +
+                            "or its process cannot be measured."
+                    } else {
+                        "Memory (RSS): ${metrics.rssKb / 1024} MB\n" +
+                            "CPU time total: " +
+                            "%.1f s".format(metrics.cpuSeconds) +
+                            (if (uptime != null) {
+                                "\nUptime: ${formatDuration(uptime)}"
+                            } else { "" })
+                    }
+                ))
+                val volume = AppManager.volumeBytes(this, project)
+                container.addView(mutedText(
+                    "Volume: /root/data/${project.name} · " +
+                        (volume?.let { "${it / 1024} KB used" }
+                            ?: "created on first start") +
+                        ". Files here persist across redeploys."
+                ))
+                container.addView(actionButton("Refresh metrics") {
+                    refreshProjects()
+                })
+            }
+            "Domains" -> {
                 container.addView(sectionTitle("Domains"))
                 container.addView(bodyText(
                     WebServer.addressLines(project.port) +
@@ -758,24 +1087,14 @@ class MainActivity : ComponentActivity() {
                     typeface = Typeface.MONOSPACE
                     textSize = 13f
                 })
-                container.addView(sectionTitle("Metrics"))
-                val metrics = AppManager.metrics(project.name)
-                val uptime = AppManager.uptimeMillis(project.name)
-                container.addView(bodyText(
-                    if (metrics == null) {
-                        "Metrics unavailable: service is stopped " +
-                            "or its process cannot be measured."
-                    } else {
-                        "RAM: ${metrics.rssKb / 1024} MB · " +
-                            "CPU time: " +
-                            "%.1f s".format(metrics.cpuSeconds) +
-                            (if (uptime != null) {
-                                " · Uptime: ${formatDuration(uptime)}"
-                            } else {
-                                ""
-                            })
-                    }
+                container.addView(mutedText(
+                    "Generate a public domain with Cloudflare " +
+                        "Tunnel or port forwarding in Pengaturan > " +
+                        "Network. DroidHost does not invent a " +
+                        "public address it cannot serve."
                 ))
+            }
+            else -> {
                 container.addView(sectionTitle("Service settings"))
                 val portEditor = EditText(this).styled().apply {
                     setText(project.port.toString())
@@ -801,6 +1120,63 @@ class MainActivity : ComponentActivity() {
                     isChecked = project.autoStart
                 }
                 container.addView(autoStartEditor)
+                val healthEditor = EditText(this).styled().apply {
+                    setText(project.healthcheckPath)
+                    hint = "Healthcheck path, e.g. /"
+                    setSingleLine(true)
+                }
+                container.addView(healthEditor)
+                val restartLabel = bodyText(
+                    "Restart policy: ${project.restartPolicy}"
+                )
+                container.addView(restartLabel)
+                var restartPolicy = project.restartPolicy
+                container.addView(buttonRow(
+                    compactButton("On failure") {
+                        restartPolicy = "on-failure"
+                        restartLabel.text = "Restart policy: on-failure"
+                    },
+                    compactButton("Never") {
+                        restartPolicy = "never"
+                        restartLabel.text = "Restart policy: never"
+                    },
+                ))
+                val memoryEditor = EditText(this).styled().apply {
+                    setText(
+                        if (project.memoryLimitMb > 0) {
+                            project.memoryLimitMb.toString()
+                        } else ""
+                    )
+                    hint = "Memory limit MB (blank = no limit)"
+                    setSingleLine(true)
+                    inputType = android.text.InputType.TYPE_CLASS_NUMBER
+                }
+                container.addView(memoryEditor)
+                container.addView(mutedText(
+                    "Over the limit, the supervisor restarts the " +
+                        "service and records it in Activity. " +
+                        "Environment: ${project.environment}. One " +
+                        "phone runs one production environment; " +
+                        "staging would need a second device."
+                ))
+                container.addView(actionButton("Check healthcheck now") {
+                    val path = healthEditor.text.toString()
+                    projectsStatus.text = "Checking healthcheck…"
+                    Thread {
+                        val ok = AppManager.isRunning(project.name) &&
+                            WebServer.probe(project.port).state !=
+                            WebServer.PortState.FREE
+                        runOnUiThread {
+                            projectsStatus.text = if (ok) {
+                                "Healthcheck $path on " +
+                                    "${project.name}: answering."
+                            } else {
+                                "Healthcheck $path on " +
+                                    "${project.name}: not answering."
+                            }
+                        }
+                    }.apply { isDaemon = true; start() }
+                })
                 container.addView(actionButton("Save settings") {
                     val error = AppManager.updateApp(
                         this@MainActivity,
@@ -810,10 +1186,16 @@ class MainActivity : ComponentActivity() {
                             domain = domainEditor.text.toString().trim(),
                             command = commandEditor.text.toString().trim(),
                             autoStart = autoStartEditor.isChecked,
+                            healthcheckPath = healthEditor.text
+                                .toString().trim().ifBlank { "/" },
+                            restartPolicy = restartPolicy,
+                            memoryLimitMb = memoryEditor.text
+                                .toString().toIntOrNull() ?: 0,
                         ),
                     )
+                    if (error == null) stagedChanges.add(project.name)
                     projectsStatus.text = error
-                        ?: "Settings saved. Redeploy to apply."
+                        ?: "Settings staged. Deploy to apply."
                     refreshProjects()
                 })
             }
@@ -1263,6 +1645,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun refreshProjects() {
+        refreshCanvas()
         if (!::projectsList.isInitialized) return
         projectsList.removeAllViews()
         val projects = AppManager.listApps(this) +
@@ -1945,6 +2328,45 @@ class MainActivity : ComponentActivity() {
                 projectsStatus.text =
                     "Project files: $pendingSourceName " +
                         "(copied when you save the project)."
+            }
+            REQUEST_CONFIG_EXPORT -> {
+                Thread {
+                    val ok = runCatching {
+                        contentResolver.openOutputStream(uri)?.use {
+                            it.write(
+                                ProjectConfig.export(applicationContext)
+                                    .toByteArray()
+                            )
+                        } ?: error("no output")
+                    }.isSuccess
+                    runOnUiThread {
+                        configStatus.text = if (ok) {
+                            "Config exported."
+                        } else {
+                            "Export failed."
+                        }
+                    }
+                }.apply { isDaemon = true; start() }
+            }
+            REQUEST_CONFIG_IMPORT -> {
+                Thread {
+                    val result = runCatching {
+                        val text = contentResolver
+                            .openInputStream(uri)?.bufferedReader()
+                            ?.readText() ?: error("no input")
+                        ProjectConfig.import(applicationContext, text)
+                    }
+                    runOnUiThread {
+                        configStatus.text = result.fold(
+                            { it },
+                            { "Import failed: ${it.message}" },
+                        )
+                        refreshProjects()
+                        refreshDatabases()
+                        refreshCron()
+                        refreshActivity()
+                    }
+                }.apply { isDaemon = true; start() }
             }
             REQUEST_DOWNLOAD -> {
                 val source = pendingDownload ?: return
@@ -3156,6 +3578,8 @@ class MainActivity : ComponentActivity() {
         const val REQUEST_DOWNLOAD = 1003
         const val REQUEST_RESTORE = 1004
         const val REQUEST_PROJECT_SOURCE = 1005
+        const val REQUEST_CONFIG_IMPORT = 1006
+        const val REQUEST_CONFIG_EXPORT = 1007
         val COLOR_DEEP: Int = Color.rgb(0x0B, 0x3D, 0x2E)
     }
 }

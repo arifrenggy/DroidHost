@@ -149,6 +149,37 @@ class ServerForegroundService : Service() {
     }
 
     private fun healthCheck() {
+        // Scheduled jobs and per-service memory limits ride the
+        // supervisor tick; both only run while this service lives.
+        runCatching { CronJobs.runDue(this) }
+        runCatching {
+            AppManager.listApps(this).forEach { app ->
+                if (app.memoryLimitMb > 0 &&
+                    AppManager.isRunning(app.name)
+                ) {
+                    val rssMb = (AppManager.metrics(app.name)
+                        ?.rssKb ?: 0) / 1024
+                    if (rssMb > app.memoryLimitMb) {
+                        SupervisorLog.append(
+                            this,
+                            "${app.name} used $rssMb MB over its " +
+                                "${app.memoryLimitMb} MB limit; " +
+                                "restarting.",
+                        )
+                        ActivityLog.record(
+                            this,
+                            "${app.name} restarted: memory limit " +
+                                "${app.memoryLimitMb} MB exceeded " +
+                                "($rssMb MB)",
+                        )
+                        AppManager.stopApp(app.name)
+                        if (app.restartPolicy != "never") {
+                            AppManager.startApp(this, app)
+                        }
+                    }
+                }
+            }
+        }
         if (!ServerState.isWebDesired(this) || userStopping) return
         val port = WebServer.findRunningPort()
         val now = System.currentTimeMillis()

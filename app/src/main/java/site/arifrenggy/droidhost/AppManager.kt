@@ -23,6 +23,10 @@ object AppManager {
         val domain: String = "",
         val autoStart: Boolean = false,
         val source: String = "template",
+        val environment: String = "production",
+        val healthcheckPath: String = "/",
+        val restartPolicy: String = "on-failure",
+        val memoryLimitMb: Int = 0,
     )
 
     private const val PREFS = "droidhost_apps"
@@ -50,6 +54,10 @@ object AppManager {
                 obj.optString("domain"),
                 obj.optBoolean("autoStart"),
                 obj.optString("source", "template"),
+                obj.optString("environment", "production"),
+                obj.optString("healthcheckPath", "/"),
+                obj.optString("restartPolicy", "on-failure"),
+                obj.optInt("memoryLimitMb"),
             )
         }.filter { it.name.isNotBlank() }
     }
@@ -68,6 +76,10 @@ object AppManager {
                     .put("domain", app.domain)
                     .put("autoStart", app.autoStart)
                     .put("source", app.source)
+                    .put("environment", app.environment)
+                    .put("healthcheckPath", app.healthcheckPath)
+                    .put("restartPolicy", app.restartPolicy)
+                    .put("memoryLimitMb", app.memoryLimitMb)
             )
         }
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
@@ -208,7 +220,8 @@ object AppManager {
     fun startApp(context: Context, app: AppEntry): String {
         if (isRunning(app.name)) return "\"${app.name}\" is already running."
         if (!RootfsManager.isInstalled(context)) return "Install Ubuntu first."
-        val envExports = app.env.lineSequence()
+        val envExports = (SharedVariables.get(context) + "\n" +
+            resolveReferences(context, app)).lineSequence()
             .map { it.trim() }
             .filter { it.contains('=') }
             .joinToString("\n") { line ->
@@ -216,12 +229,22 @@ object AppManager {
                 val value = line.substringAfter('=')
                 "export $key='${value.replace("'", "'\\''")}'"
             }
-        val dbEnv = if (app.database.isNotBlank()) {
-            "\nexport DROIDHOST_DATABASE='${app.database}'"
-        } else {
-            ""
+        val dbEnv = buildString {
+            append("\nexport DROIDHOST_PROJECT_NAME='droidhost'")
+            append("\nexport DROIDHOST_SERVICE_NAME='${app.name}'")
+            append("\nexport DROIDHOST_ENVIRONMENT='${app.environment}'")
+            append("\nexport DROIDHOST_PUBLIC_DOMAIN='${app.domain.ifBlank { "127.0.0.1" }}'")
+            append("\nexport DROIDHOST_VOLUME_PATH='/root/data/${app.name}'")
+            if (app.database.isNotBlank()) {
+                append("\nexport DROIDHOST_DATABASE='${app.database}'")
+                linkedDatabase(context, app)?.let { db ->
+                    append("\nexport DATABASE_URL='${databaseUrl(db)}'")
+                }
+            }
         }
-        val script = "cd ${guestDir(app)} && export PORT=${app.port}\n" +
+        FileManager.resolve(context, "/root/data/${app.name}")?.mkdirs()
+        val script = "mkdir -p /root/data/${app.name} && " +
+            "cd ${guestDir(app)} && export PORT=${app.port}\n" +
             envExports + dbEnv + "\nexec " + app.command
         return try {
             val process = UbuntuRunner.processBuilder(
@@ -267,6 +290,48 @@ object AppManager {
         } else {
             "\"$name\" was not running."
         }
+    }
+
+    fun linkedDatabase(context: Context, app: AppEntry): DatabaseManager.DbEntry? {
+        val name = app.database.substringAfter(": ", app.database).trim()
+        return DatabaseManager.list(context).firstOrNull { it.name == name }
+    }
+
+    /** Connection URL; passwords are never stored, so server DBs omit it. */
+    fun databaseUrl(db: DatabaseManager.DbEntry): String = when (db.type) {
+        "SQLite" -> "sqlite:///root/databases/${db.name}.db"
+        "MariaDB" -> "mysql://${db.user}@127.0.0.1:${db.port}/${db.name}"
+        else -> "postgresql://${db.user}@127.0.0.1:${db.port}/${db.name}"
+    }
+
+    /**
+     * Railway-style variable references: a value may contain
+     * ${{DatabaseName.DATABASE_URL}} (also .HOST/.PORT/.USER/.NAME),
+     * resolved from the database registry at start time.
+     */
+    fun resolveReferences(context: Context, app: AppEntry): String {
+        val pattern = Regex("""\$\{\{\s*([A-Za-z0-9_-]+)\.([A-Z_]+)\s*}}""")
+        return pattern.replace(app.env) { match ->
+            val db = DatabaseManager.list(context)
+                .firstOrNull { it.name == match.groupValues[1] }
+                ?: return@replace match.value
+            when (match.groupValues[2]) {
+                "DATABASE_URL" -> databaseUrl(db)
+                "HOST" -> "127.0.0.1"
+                "PORT" -> db.port.toString()
+                "USER" -> db.user
+                "NAME" -> db.name
+                else -> match.value
+            }
+        }
+    }
+
+    /** Persistent volume folder size in bytes, or null if absent. */
+    fun volumeBytes(context: Context, app: AppEntry): Long? {
+        val dir = FileManager.resolve(context, "/root/data/${app.name}")
+            ?: return null
+        if (!dir.exists()) return null
+        return dir.walkTopDown().filter { it.isFile }.sumOf { it.length() }
     }
 
     /** apt install command for a runtime, run only on user tap. */

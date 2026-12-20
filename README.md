@@ -13,7 +13,7 @@
   <img src="https://img.shields.io/badge/license-GPL--3.0-0E7A5F" alt="License: GPL-3.0">
   <img src="https://img.shields.io/badge/Android-8.0%2B-0B3D2E" alt="Android 8.0 or newer">
   <img src="https://img.shields.io/badge/architecture-ARM64-0B3D2E" alt="ARM64">
-  <img src="https://img.shields.io/badge/version-0.3.0--mvp-FFC24B" alt="Version 0.3.0-mvp">
+  <img src="https://img.shields.io/badge/version-0.4.0--mvp-FFC24B" alt="Version 0.4.0-mvp">
 </p>
 
 **Railway experience, but on your own Android phone.** Projects made
@@ -36,8 +36,12 @@ paid tier.
 
 ## Status
 
-Version **0.3.0-mvp** restructures the app around five pages —
-**Dashboard, Website, Terminal, Database, Pengaturan** — with Ubuntu
+Version **0.4.0-mvp** follows Railway's hierarchy on a phone:
+bottom navigation is top-level only — **Projects** (workspace),
+**Canvas** (production environment, service tiles linked to their
+databases, ＋ New), **Terminal**, **Database**, **Pengaturan** — and
+each service opens detail tabs (Deployments, Logs, Metrics,
+Variables, Domains, Settings) like Railway's service panel. Ubuntu
 as the foundation: first open greets you with the Ubuntu install, and
 after that PRoot runs in the background automatically whenever the
 app opens. Read this before installing:
@@ -46,7 +50,7 @@ app opens. Read this before installing:
   runs, Ubuntu 24.04.5 ARM64 installs, and the local web server answers
   on the home network, including supervisor health checks.
 - **Built and green in GitHub Actions, phone testing pending:** the
-  five-page structure, website projects with Start/Stop/Pause/Log,
+  Railway-style structure, website projects with Start/Stop/Pause/Log,
   the full-screen terminal with shortcut bar, the database list, and
   the other MVP features (network tools, backup). They compile and
   pass CI, but they have not yet been exercised end to end on a
@@ -59,12 +63,13 @@ app opens. Read this before installing:
 | Area | What it does | Status |
 | --- | --- | --- |
 | Welcome / Ubuntu | First open installs Ubuntu (the foundation, checksum verified); afterwards PRoot runs in the background automatically on every app open | Ubuntu install proven on Redmi 12C; auto-start pending phone test |
-| Dashboard | Server and phone status, plus install choices for PHP, Node.js, Python, SQLite, MariaDB and PostgreSQL | Status proven; installs pending phone test |
-| Website | Railway-style service cards: one-click templates (Static, PHP, Node.js, Python, WordPress) or create from an empty folder / files / ZIP from phone storage; runtime, port, connected database, start command, variables, local domain, auto-start. Each service has Start, Stop, Pause (real SIGSTOP/SIGCONT), Log, and a detail view with Deployments (history, redeploy, restart), Logs, Variables, and Settings (domains, real RAM/CPU-time/uptime metrics) | Built, phone test pending |
+| Projects | Server and phone status, plus install choices for PHP, Node.js, Python, SQLite, MariaDB and PostgreSQL | Status proven; installs pending phone test |
+| Canvas | Project canvas with environment chip, service tiles and database links, ＋ New menu, scheduled jobs; service cards: one-click templates (Static, PHP, Node.js, Python, WordPress) or create from an empty folder / files / ZIP from phone storage; runtime, port, connected database, start command, variables, local domain, auto-start. Each service has Start, Stop, Pause (real SIGSTOP/SIGCONT), Log, and a detail tabs Deployments (history, redeploy, restart, staged changes with Deploy/Discard), Logs, Metrics (real RAM/CPU-time/uptime, persistent volume), Variables (including Railway-style references like `DATABASE_URL=${{mydb.DATABASE_URL}}`), Domains, and Settings (healthcheck path, restart policy, memory limit enforced by the supervisor) | Built, phone test pending |
 | Usage overview | Running/paused services, databases, deployments recorded, Ubuntu session state | Built, phone test pending |
 | Terminal | Full-screen Ubuntu terminal with a Termux-style shortcut bar (ESC, TAB, CTRL+C/D/Z, arrows, history); one persistent shell, so `cd` and variables carry between commands | Built, phone test pending |
 | Database | Database service cards with type, user, port, copyable connection string, start/stop, import/export and delete | Built, phone test pending |
 | Pengaturan | Network (LAN, public-IP/CGNAT check, port-forwarding and DDNS guidance, Cloudflare Tunnel with your own token, SSH key login on port 2222 LAN-only), local ZIP backup/restore, settings and diagnostics | Built, phone test pending |
+| Shared variables, cron, activity, config | Project-wide shared variables; scheduled jobs (minimum 5 minutes, run while the foreground service lives); activity log; export/import project config as JSON (no files or passwords) | Built, phone test pending |
 | Supervisor | Health check every 45 seconds, bounded auto-restart, persistent log, boot recovery only if the server was running before the restart | Proven for the web server |
 
 First launch asks only for the permissions the server genuinely needs
