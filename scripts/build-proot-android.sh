@@ -57,10 +57,30 @@ rm -rf "proot-${PROOT_VERSION}" "talloc-${TALLOC_VERSION}"
 unzip -q "proot-${PROOT_VERSION}.zip"
 tar xzf "talloc-${TALLOC_VERSION}.tar.gz"
 
-# Static talloc: compile the single library source directly.
+# Static talloc: compile the single library source directly with a
+# minimal replace.h (the full waf configure is not needed for Android).
 TALLOC_DIR="$WORK/talloc-${TALLOC_VERSION}"
-"$CC" -O2 -fPIC -DHAVE_VA_COPY -DHAVE_CONSTRUCTOR_ATTRIBUTE \
-    -I"$TALLOC_DIR" -c "$TALLOC_DIR/talloc.c" -o "$WORK/talloc.o"
+cat > "$WORK/replace.h" <<'EOF'
+#pragma once
+#include <stdlib.h>
+#include <stdio.h>
+#include <string.h>
+#include <stdarg.h>
+#include <stddef.h>
+#include <stdint.h>
+#include <stdbool.h>
+#include <unistd.h>
+#include <limits.h>
+#include <errno.h>
+#define HAVE_VA_COPY 1
+#define HAVE_CONSTRUCTOR_ATTRIBUTE 1
+#define HAVE_INTPTR_T 1
+#define TALLOC_BUILD_VERSION_MAJOR 2
+#define TALLOC_BUILD_VERSION_MINOR 4
+#define TALLOC_BUILD_VERSION_RELEASE 2
+EOF
+"$CC" -O2 -fPIC -I"$WORK" -I"$TALLOC_DIR" \
+    -c "$TALLOC_DIR/talloc.c" -o "$WORK/talloc.o"
 "$AR" rcs "$WORK/libtalloc.a" "$WORK/talloc.o"
 
 # PRoot + standalone loader. PROOT_LOADER env (set by the app probe)
