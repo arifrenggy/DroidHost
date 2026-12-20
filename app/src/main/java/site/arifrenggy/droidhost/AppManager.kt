@@ -19,13 +19,18 @@ object AppManager {
         val port: Int,
         val command: String,
         val env: String,
+        val database: String = "",
+        val domain: String = "",
+        val autoStart: Boolean = false,
+        val source: String = "template",
     )
 
     private const val PREFS = "droidhost_apps"
     private const val KEY_APPS = "apps_json"
-    val TYPES = listOf("PHP", "WordPress", "Node.js", "Python", "Manual")
+    val TYPES = listOf("Static", "PHP", "WordPress", "Node.js", "Python", "Manual")
 
     private val processes = mutableMapOf<String, Process>()
+    private val paused = mutableSetOf<String>()
     private val logs = mutableMapOf<String, StringBuilder>()
 
     fun listApps(context: Context): List<AppEntry> {
@@ -40,6 +45,10 @@ object AppManager {
                 obj.optInt("port"),
                 obj.optString("command"),
                 obj.optString("env"),
+                obj.optString("database"),
+                obj.optString("domain"),
+                obj.optBoolean("autoStart"),
+                obj.optString("source", "template"),
             )
         }.filter { it.name.isNotBlank() }
     }
@@ -54,6 +63,10 @@ object AppManager {
                     .put("port", app.port)
                     .put("command", app.command)
                     .put("env", app.env)
+                    .put("database", app.database)
+                    .put("domain", app.domain)
+                    .put("autoStart", app.autoStart)
+                    .put("source", app.source)
             )
         }
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
@@ -72,6 +85,10 @@ object AppManager {
         port: Int,
         command: String,
         env: String,
+        database: String = "",
+        domain: String = "",
+        autoStart: Boolean = false,
+        source: String = "template",
     ): String? {
         if (!SiteManager.isValidName(name)) {
             return "Use lowercase letters, numbers, and dashes only."
@@ -84,11 +101,12 @@ object AppManager {
         }
         val finalCommand = command.ifBlank { defaultCommand(type, name, port) }
         if (finalCommand.isBlank()) return "Enter the start command."
-        val app = AppEntry(name, type, port, finalCommand, env)
+        val app = AppEntry(name, type, port, finalCommand, env, database, domain, autoStart, source)
         val dir = FileManager.resolve(context, guestDir(app))
             ?: return "App folder path is not allowed."
         dir.mkdirs()
-        writeTemplate(dir, app)
+        if (source == "template" || source == "empty") writeTemplate(dir, app)
+        if (type == "Static") writeStaticServer(dir, app)
         saveApps(context, apps + app)
         return null
     }
@@ -99,6 +117,59 @@ object AppManager {
     }
 
     fun isRunning(name: String): Boolean = processes[name]?.isAlive == true
+
+    fun isPaused(name: String): Boolean = name in paused && isRunning(name)
+
+    /**
+     * Real pause: SIGSTOP the whole host process tree (PRoot + guest
+     * children). Resume sends SIGCONT. The listening socket stays
+     * open but the process does no work until resumed.
+     */
+    fun pauseApp(name: String): String {
+        val process = processes[name]
+            ?: return "\"$name\" is not running."
+        if (!process.isAlive) return "\"$name\" is not running."
+        if (name in paused) return "\"$name\" is already paused."
+        val ok = ProcessTree.signalTree(process, ProcessTree.SIGSTOP)
+        if (ok) paused.add(name)
+        return if (ok) {
+            "Paused \"$name\". It keeps its port but does no work " +
+                "until you resume it."
+        } else {
+            "Could not pause \"$name\" on this phone."
+        }
+    }
+
+    fun resumeApp(name: String): String {
+        val process = processes[name]
+            ?: return "\"$name\" is not running."
+        if (name !in paused) return "\"$name\" is not paused."
+        val ok = ProcessTree.signalTree(process, ProcessTree.SIGCONT)
+        if (ok) paused.remove(name)
+        return if (ok) "Resumed \"$name\"." else "Could not resume \"$name\"."
+    }
+
+    /** Suggested free project port, starting at 8081. */
+    fun suggestPort(context: Context): Int {
+        val used = listApps(context).map { it.port }.toSet()
+        var port = 8081
+        while (port in used) port++
+        return port
+    }
+
+    /** Static sites created before projects existed, as projects. */
+    fun legacyStaticProjects(context: Context): List<AppEntry> {
+        val known = listApps(context).map { it.name }.toSet()
+        return SiteManager.listSites(context)
+            .filter { it !in known }
+            .map { name ->
+                AppEntry(
+                    name, "Static", 8080,
+                    "perl .droidhost-static.pl 8080", "",
+                    source = "existing site",
+                )
+            }
+    }
 
     fun log(name: String): String =
         synchronized(logs) { logs[name]?.toString() ?: "" }
@@ -114,8 +185,13 @@ object AppManager {
                 val value = line.substringAfter('=')
                 "export $key='${value.replace("'", "'\\''")}'"
             }
+        val dbEnv = if (app.database.isNotBlank()) {
+            "\nexport DROIDHOST_DATABASE='${app.database}'"
+        } else {
+            ""
+        }
         val script = "cd ${guestDir(app)} && export PORT=${app.port}\n" +
-            envExports + "\nexec " + app.command
+            envExports + dbEnv + "\nexec " + app.command
         return try {
             val process = UbuntuRunner.processBuilder(
                 context, listOf("/bin/sh", "-c", script),
@@ -146,7 +222,12 @@ object AppManager {
     }
 
     fun stopApp(name: String): String {
+        paused.remove(name)
         val process = processes.remove(name)
+        // A paused (SIGSTOP) tree must be continued before it can die.
+        if (process != null) {
+            ProcessTree.signalTree(process, ProcessTree.SIGCONT)
+        }
         process?.destroyForcibly()
         return if (process != null) {
             "Stopped \"$name\"."
@@ -168,11 +249,76 @@ object AppManager {
 
     fun defaultCommand(type: String, name: String, port: Int): String =
         when (type) {
+            "Static" -> "perl .droidhost-static.pl $port"
             "PHP", "WordPress" -> "php -S 0.0.0.0:$port -t /var/www/$name"
             "Node.js" -> "node server.js"
             "Python" -> "python3 app.py"
             else -> ""
         }
+
+    /**
+     * Tiny static file server in Perl (already in Ubuntu Base, no
+     * install needed). Serves the project folder on its own port.
+     */
+    fun writeStaticServer(dir: File, app: AppEntry) {
+        File(dir, ".droidhost-static.pl").writeText(STATIC_SERVER)
+        if (!File(dir, "index.html").exists() && app.source != "upload") {
+            File(dir, "index.html").writeText(
+                "<!doctype html><html><head><meta charset=\"utf-8\">" +
+                    "<meta name=\"viewport\" content=\"width=device-width," +
+                    " initial-scale=1\"><title>${app.name}</title></head>" +
+                    "<body style=\"font-family:sans-serif;margin:2rem\">" +
+                    "<h1>${app.name}</h1><p>Static website served by " +
+                    "DroidHost from an Android phone.</p></body></html>\n"
+            )
+        }
+    }
+
+    private const val STATIC_SERVER = """
+use strict; use warnings;
+use IO::Socket::INET;
+my ${'$'}port = ${'$'}ARGV[0] || 8080;
+my %mime = (html=>'text/html', htm=>'text/html', css=>'text/css',
+  js=>'text/javascript', json=>'application/json', png=>'image/png',
+  jpg=>'image/jpeg', jpeg=>'image/jpeg', gif=>'image/gif',
+  svg=>'image/svg+xml', ico=>'image/x-icon', txt=>'text/plain',
+  webp=>'image/webp', woff2=>'font/woff2');
+my ${'$'}server = IO::Socket::INET->new(LocalPort=>${'$'}port, Listen=>16,
+  ReuseAddr=>1, Proto=>'tcp') or die "cannot listen on ${'$'}port: ${'$'}!";
+print "static server listening on ${'$'}port\n";
+${'$'}| = 1;
+while (my ${'$'}c = ${'$'}server->accept) {
+  my ${'$'}pid = fork();
+  if (defined ${'$'}pid && ${'$'}pid == 0) {
+    close ${'$'}server;
+    my ${'$'}req = <${'$'}c>;
+    if (defined ${'$'}req && ${'$'}req =~ m{^GET ([^ ?]+)}) {
+      my ${'$'}path = ${'$'}1;
+      ${'$'}path =~ s/%([0-9a-fA-F]{2})/chr hex ${'$'}1/ge;
+      ${'$'}path = '/index.html' if ${'$'}path eq '/';
+      ${'$'}path .= 'index.html' if ${'$'}path =~ m{/${'$'}};
+      if (${'$'}path =~ /\.\./) { print ${'$'}c "HTTP/1.1 403 Forbidden\r\n\r\n"; }
+      elsif (open my ${'$'}fh, '<', '.' . ${'$'}path) {
+        binmode ${'$'}fh;
+        my (${'$'}ext) = ${'$'}path =~ /\.([a-zA-Z0-9]+)${'$'}/;
+        my ${'$'}type = ${'$'}mime{lc(${ '$'}ext // '')} || 'application/octet-stream';
+        my ${'$'}size = -s ${'$'}fh;
+        print ${'$'}c "HTTP/1.1 200 OK\r\nContent-Type: ${'$'}type\r\n" .
+          "Content-Length: ${'$'}size\r\nX-DroidHost: static\r\n" .
+          "Connection: close\r\n\r\n";
+        my ${'$'}buf; while (read(${ '$'}fh, ${'$'}buf, 8192)) { print ${'$'}c ${'$'}buf; }
+        close ${'$'}fh;
+      } else {
+        print ${'$'}c "HTTP/1.1 404 Not Found\r\nContent-Type: text/plain\r\n" .
+          "Connection: close\r\n\r\nNot found\n";
+      }
+    }
+    close ${'$'}c;
+    exit 0;
+  }
+  close ${'$'}c;
+}
+"""
 
     private fun writeTemplate(dir: File, app: AppEntry) {
         when (app.type) {
