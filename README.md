@@ -13,7 +13,7 @@
   <img src="https://img.shields.io/badge/license-GPL--3.0-0E7A5F" alt="License: GPL-3.0">
   <img src="https://img.shields.io/badge/Android-8.0%2B-0B3D2E" alt="Android 8.0 or newer">
   <img src="https://img.shields.io/badge/architecture-ARM64-0B3D2E" alt="ARM64">
-  <img src="https://img.shields.io/badge/version-0.2.0--mvp-FFC24B" alt="Version 0.2.0-mvp">
+  <img src="https://img.shields.io/badge/version-0.3.0--mvp-FFC24B" alt="Version 0.3.0-mvp">
 </p>
 
 DroidHost runs a real Ubuntu user environment on an Android phone —
@@ -29,17 +29,21 @@ paid tier.
 
 ## Status
 
-Version **0.2.0-mvp** is the first full feature pass, with a redesigned
-interface (bottom navigation, brand design system, light and dark
-themes). Read this before installing:
+Version **0.3.0-mvp** restructures the app around five pages —
+**Dashboard, Website, Terminal, Database, Pengaturan** — with Ubuntu
+as the foundation: first open greets you with the Ubuntu install, and
+after that PRoot runs in the background automatically whenever the
+app opens. Read this before installing:
 
 - **Proven on a real phone** (Redmi 12C, Android 13, ARM64): PRoot
   runs, Ubuntu 24.04.5 ARM64 installs, and the local web server answers
   on the home network, including supervisor health checks.
 - **Built and green in GitHub Actions, phone testing pending:** the
-  newer MVP features (apps, databases, network tools, backup) and the
-  redesigned UI. They compile and pass CI, but they have not yet been
-  exercised end to end on a device, so do not call them stable yet.
+  five-page structure, website projects with Start/Stop/Pause/Log,
+  the full-screen terminal with shortcut bar, the database list, and
+  the other MVP features (network tools, backup). They compile and
+  pass CI, but they have not yet been exercised end to end on a
+  device, so do not call them stable yet.
 - Screenshots will be added after that on-device testing, so they show
   the real app rather than a mockup.
 
@@ -47,19 +51,17 @@ themes). Read this before installing:
 
 | Area | What it does | Status |
 | --- | --- | --- |
-| Dashboard | Device, battery, storage, web server and supervisor status at a glance | Proven on Redmi 12C |
-| Static websites | Create sites in `/var/www`, edit `index.html` in the app, serve one at a time on the LAN | Server proven; editor pending phone test |
-| Apps | PHP, WordPress, Node.js, Python and manual HTTP apps, each with its own folder, port, environment, start command and log; runtimes install on demand inside Ubuntu | Built, phone test pending |
-| Terminal | Run commands inside Ubuntu through PRoot | Built, phone test pending |
-| Files | Browse the Ubuntu filesystem; upload/download via the system file picker, rename, delete, extract ZIP | Built, phone test pending |
-| Databases | SQLite, MariaDB and PostgreSQL: create database + user, SQL import/export | Built, phone test pending |
-| Network | LAN addresses, public-IP/CGNAT check, port-forwarding and DDNS guidance, Cloudflare Tunnel with your own token, SSH key login on port 2222 (LAN only) | Built, phone test pending |
+| Welcome / Ubuntu | First open installs Ubuntu (the foundation, checksum verified); afterwards PRoot runs in the background automatically on every app open | Ubuntu install proven on Redmi 12C; auto-start pending phone test |
+| Dashboard | Server and phone status, plus install choices for PHP, Node.js, Python, SQLite, MariaDB and PostgreSQL | Status proven; installs pending phone test |
+| Website | Create projects from a template, an empty folder, or files/ZIP from phone storage; runtime (Static, PHP, WordPress, Node.js, Python, Manual), port, connected database, start command, environment, local domain, auto-start. Each project has Start, Stop, Pause (real SIGSTOP/SIGCONT), Log, local/LAN address and project files | Built, phone test pending |
+| Terminal | Full-screen Ubuntu terminal with a Termux-style shortcut bar (ESC, TAB, CTRL+C/D/Z, arrows, history); one persistent shell, so `cd` and variables carry between commands | Built, phone test pending |
+| Database | List of created databases with type, user, port, start/stop, import/export and delete | Built, phone test pending |
+| Pengaturan | Network (LAN, public-IP/CGNAT check, port-forwarding and DDNS guidance, Cloudflare Tunnel with your own token, SSH key login on port 2222 LAN-only), local ZIP backup/restore, settings and diagnostics | Built, phone test pending |
 | Supervisor | Health check every 45 seconds, bounded auto-restart, persistent log, boot recovery only if the server was running before the restart | Proven for the web server |
-| Backup | Local ZIP backup and restore of websites, app folders and database exports | Built, phone test pending |
 
 First launch asks only for the permissions the server genuinely needs
 (notifications, ignore battery optimization) and explains each one.
-Technical diagnostics live under **More → Settings**, out of the way of
+Technical diagnostics live in **Pengaturan**, out of the way of
 normal use.
 
 ## Requirements
@@ -81,9 +83,10 @@ There is no stable release yet. Two ways to try the current build:
    required). It is a debug build, signed with the debug key.
 2. **Build it yourself** (below) and install the APK.
 
-Then open DroidHost, go to **More → Settings**, and download Ubuntu.
-Nothing downloads until you tap that button, and the Ubuntu image
-checksum is verified before extraction.
+Then open DroidHost. The welcome screen installs Ubuntu first —
+nothing downloads until you tap that button, and the Ubuntu image
+checksum is verified before extraction. After that, Ubuntu starts by
+itself in the background whenever you open the app.
 
 ## Build from source
 

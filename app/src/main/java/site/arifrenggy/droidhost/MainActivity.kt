@@ -573,7 +573,7 @@ class MainActivity : ComponentActivity() {
             gravity = Gravity.CENTER
             setLineSpacing(0f, 1.35f)
         })
-        addView(card("Step 1: install Ubuntu").apply {
+        addView(card("Step 1: install Ubuntu") {}.apply {
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT,
