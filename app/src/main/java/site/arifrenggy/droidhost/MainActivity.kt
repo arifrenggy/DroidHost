@@ -58,6 +58,14 @@ class MainActivity : ComponentActivity() {
 
     private lateinit var webStatus: TextView
     private lateinit var webBody: TextView
+    private lateinit var supervisorBody: TextView
+    private val refreshHandler = android.os.Handler(android.os.Looper.getMainLooper())
+    private val periodicRefresh = object : Runnable {
+        override fun run() {
+            refresh()
+            refreshHandler.postDelayed(this, 30_000)
+        }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -87,7 +95,16 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
-        if (::deviceBody.isInitialized) refresh()
+        if (::deviceBody.isInitialized) {
+            refresh()
+            refreshHandler.removeCallbacks(periodicRefresh)
+            refreshHandler.postDelayed(periodicRefresh, 30_000)
+        }
+    }
+
+    override fun onPause() {
+        refreshHandler.removeCallbacks(periodicRefresh)
+        super.onPause()
     }
 
     override fun onDestroy() {
@@ -154,6 +171,14 @@ class MainActivity : ComponentActivity() {
                 ServerState.setAutostartEnabled(this@MainActivity, checked)
             }
         })
+        addView(bodyText(
+            "For screen-off survival, allow DroidHost to ignore battery " +
+                "optimization below. Android and Xiaomi may still kill " +
+                "background work; the supervisor log records it honestly " +
+                "instead of promising it can never happen. On Xiaomi, " +
+                "also allow Autostart for DroidHost in system settings " +
+                "so restart recovery can run."
+        ))
         addView(actionButton("Battery optimization settings") {
             val intent = Intent(
                 Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
@@ -203,6 +228,8 @@ class MainActivity : ComponentActivity() {
         addView(webStatus)
         webBody = bodyText("")
         addView(webBody)
+        supervisorBody = bodyText("")
+        addView(supervisorBody)
         addView(actionButton("Start web server") {
             requestNotificationPermissionIfNeeded()
             ServerForegroundService.startWeb(this@MainActivity)
@@ -288,6 +315,7 @@ class MainActivity : ComponentActivity() {
         ubuntuCommandsButton.isEnabled = !ubuntuBusy && installed
         ubuntuDeleteButton.isEnabled = !ubuntuBusy && installed
 
+        supervisorBody.text = supervisorLines()
         val webPort = ServerState.webPort(this)
         setPill(webStatus, "● Checking port $webPort…", null)
         webBody.text = buildString {
@@ -308,6 +336,20 @@ class MainActivity : ComponentActivity() {
                     runningPort != null -> {
                         ServerState.setWebPort(this@MainActivity, runningPort)
                         ServerState.setWebRunning(this@MainActivity, true)
+                        if (ServerState.webStartedAt(this@MainActivity) == 0L) {
+                            ServerState.setWebStartedAt(
+                                this@MainActivity,
+                                System.currentTimeMillis(),
+                            )
+                        }
+                        if (ServerState.isWebDesired(this@MainActivity) &&
+                            !ServerState.isRunning(this@MainActivity)
+                        ) {
+                            // App was closed/swiped but the server is
+                            // alive: reattach the supervisor to reality.
+                            ServerForegroundService.start(this@MainActivity)
+                        }
+                        supervisorBody.text = supervisorLines()
                         setPill(
                             webStatus,
                             "● Answering on port $runningPort",
@@ -346,6 +388,49 @@ class MainActivity : ComponentActivity() {
                 appendLine()
                 append(lastUbuntuLog)
             }
+            val supervisorLog = SupervisorLog.tail(this@MainActivity)
+            if (supervisorLog.isNotBlank()) {
+                appendLine()
+                appendLine("Supervisor log (latest last):")
+                append(supervisorLog)
+            }
+        }
+    }
+
+    private fun supervisorLines(): String {
+        val now = System.currentTimeMillis()
+        val startedAt = ServerState.webStartedAt(this)
+        val uptime = if (startedAt > 0) {
+            formatDuration(now - startedAt)
+        } else {
+            "not running"
+        }
+        val lastCheckAt = ServerState.webLastCheckAt(this)
+        val lastCheck = if (lastCheckAt > 0) {
+            val ago = formatDuration(now - lastCheckAt)
+            val result = if (ServerState.webLastCheckOk(this)) "OK" else "FAILED"
+            "$result, $ago ago"
+        } else {
+            "not checked yet (checks every 45 seconds while running)"
+        }
+        return buildString {
+            appendLine("Supervisor: health check every 45 seconds")
+            appendLine("Uptime: $uptime")
+            appendLine("Last health check: $lastCheck")
+            appendLine("Auto-restarts so far: ${ServerState.webRestartCount(this@MainActivity)}")
+            val death = ServerState.webDeathReason(this@MainActivity)
+            if (death.isNotBlank()) appendLine("Last death: $death")
+            val recovery = ServerState.recoveryResult(this@MainActivity)
+            if (recovery.isNotBlank()) append("Restart recovery: $recovery")
+        }.trim()
+    }
+
+    private fun formatDuration(ms: Long): String {
+        val seconds = (ms / 1_000).coerceAtLeast(0)
+        return when {
+            seconds < 60 -> "${seconds}s"
+            seconds < 3_600 -> "${seconds / 60}m ${seconds % 60}s"
+            else -> "${seconds / 3_600}h ${(seconds % 3_600) / 60}m"
         }
     }
 
