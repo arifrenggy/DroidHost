@@ -12,12 +12,15 @@ network, through a tunnel, or through port forwarding. Everything is
 free; the project is funded by donations only, with no locked
 features.
 
-## Status: Stage 0 prototype (not yet MVP)
+## Status: MVP build (feature-complete pass, on-device testing pending)
 
-This repository currently contains the Stage 0 technical proof, not
-a usable hosting product. Stage 0 answers one question: can DroidHost
-run Ubuntu ARM64 through PRoot on a normal Android phone and keep a
-web server alive safely without root, including with the screen off
+DroidHost now contains the full MVP feature set: dashboard,
+static websites, PHP/WordPress/Node.js/Python/manual apps, Ubuntu
+terminal, file manager, SQLite/MariaDB/PostgreSQL, LAN + Cloudflare
+Tunnel + port-forwarding guidance, SSH key login, local
+backup/restore, supervisor with auto-restart and boot recovery.
+Ubuntu ARM64 runs through PRoot without root. Full on-device
+testing of every feature is the next step.
 and after a restart?
 
 What exists now:
