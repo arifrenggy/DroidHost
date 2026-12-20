@@ -13,7 +13,7 @@
   <img src="https://img.shields.io/badge/license-GPL--3.0-0E7A5F" alt="License: GPL-3.0">
   <img src="https://img.shields.io/badge/Android-8.0%2B-0B3D2E" alt="Android 8.0 or newer">
   <img src="https://img.shields.io/badge/architecture-ARM64-0B3D2E" alt="ARM64">
-  <img src="https://img.shields.io/badge/version-0.4.0--mvp-FFC24B" alt="Version 0.5.0-mvp">
+  <img src="https://img.shields.io/badge/version-0.6.0--mvp-FFC24B" alt="Version 0.6.0-mvp">
 </p>
 
 **Railway experience, but on your own Android phone.** Projects made
@@ -36,7 +36,7 @@ paid tier.
 
 ## Status
 
-Version **0.5.0-mvp** combines Railway-style project management with a ServerSaku-inspired ops experience (clean-room adaptation of public behavior; original DroidHost code and branding) and follows Railway's hierarchy on a phone:
+Version **0.6.0-mvp** is a Railway-quality UI/feature pass on top of the ServerSaku-inspired ops experience (clean-room adaptation of public behavior; original DroidHost code and branding — see `docs/RAILWAY-GAP.md` for the gap analysis and what was honestly left out). It follows Railway's hierarchy on a phone:
 bottom navigation is top-level only — **Projects** (workspace),
 **Canvas** (production environment, service tiles linked to their
 databases, ＋ New), **Terminal**, **Database**, **Pengaturan** — and
@@ -63,8 +63,8 @@ app opens. Read this before installing:
 | Area | What it does | Status |
 | --- | --- | --- |
 | Welcome / Ubuntu | First open installs Ubuntu (the foundation, checksum verified); afterwards PRoot runs in the background automatically on every app open | Ubuntu install proven on Redmi 12C; auto-start pending phone test |
-| Projects | Server and phone status, plus install choices for PHP, Node.js, Python, SQLite, MariaDB and PostgreSQL | Status proven; installs pending phone test |
-| Canvas | Project canvas with environment chip, service tiles and database links, ＋ New menu, scheduled jobs; service cards: one-click templates (Static, PHP, Node.js, Python, WordPress) or create from an empty folder / files / ZIP from phone storage; runtime, port, connected database, start command, variables, local domain, auto-start. Each service has Start, Stop, Pause (real SIGSTOP/SIGCONT), Log, and a detail tabs Deployments (history, redeploy, restart, staged changes with Deploy/Discard), Logs, Metrics (real RAM/CPU-time/uptime, persistent volume), Variables (including Railway-style references like `DATABASE_URL=${{mydb.DATABASE_URL}}`), Domains, and Settings (healthcheck path, restart policy, memory limit enforced by the supervisor) | Built, phone test pending |
+| Projects | Workspace overview, server and phone status, install choices for PHP, Node.js, Python, SQLite, MariaDB and PostgreSQL, shared variables. A **Search** command palette in the top bar (Ctrl/⌘+K or `/` on a hardware keyboard) jumps to any service, database, page, or action | Built, phone test pending |
+| Canvas | Dotted-grid project canvas: service tiles (icon, status pill, domain/port, live RAM, memory sparkline) with drawn connection lines to linked databases; tap a tile to open its detail. ＋ New menu and a template gallery (Static, Python, PHP, plus multi-service stacks WordPress+MariaDB, PHP+SQLite, Node.js+PostgreSQL that create service + database + `DATABASE_URL` reference together). Service detail tabs: Deployments (timeline with status, trigger, relative time; staged changes with Deploy/Discard), Logs, Metrics (locally sampled history graphs for memory, CPU rate, and volume — sampled only while the app runs, gaps are real), Variables (row editor, masked values with reveal, sealed write-only values excluded from config export, database reference picker), Domains (copy/open address rows, inline local-domain editor), Settings | Built, phone test pending |
 | Usage overview | Running/paused services, databases, deployments recorded, Ubuntu session state | Built, phone test pending |
 | Terminal | Full-screen Ubuntu terminal with a Termux-style shortcut bar (ESC, TAB, CTRL+C/D/Z, arrows, history); one persistent shell, so `cd` and variables carry between commands | Built, phone test pending |
 | Database | Database service cards with type, user, port, copyable connection string, start/stop, import/export and delete | Built, phone test pending |
