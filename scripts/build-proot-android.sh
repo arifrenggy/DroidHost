@@ -78,6 +78,12 @@ cat > "$WORK/replace.h" <<'EOF'
 #define TALLOC_BUILD_VERSION_MAJOR 2
 #define TALLOC_BUILD_VERSION_MINOR 4
 #define TALLOC_BUILD_VERSION_RELEASE 2
+#ifndef MIN
+#define MIN(a, b) ((a) < (b) ? (a) : (b))
+#endif
+#ifndef MAX
+#define MAX(a, b) ((a) > (b) ? (a) : (b))
+#endif
 EOF
 "$CC" -O2 -fPIC -I"$WORK" -I"$TALLOC_DIR" \
     -c "$TALLOC_DIR/talloc.c" -o "$WORK/talloc.o"
